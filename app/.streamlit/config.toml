@@ -7,8 +7,11 @@ textColor = "#f5f6f7"
 font = "sans serif"
 
 # Fixed port so this app never competes with AlphaLens, which owns 8501
-# (its dashboard task starts at logon). Read from the current directory -
-# start the app from the repo root: streamlit run app/main.py
+# (its dashboard task starts at logon). This file sits next to app/main.py on
+# purpose: Streamlit reads a .streamlit/ folder beside the main script no
+# matter where it is started from. At the repo root it was only read when
+# started from the root - `streamlit run main.py` from app/ ignored it and
+# took 8501 on every network interface, clashing with AlphaLens.
 [server]
 port = 8502
 # This PC only - without it Streamlit listens on every network interface and

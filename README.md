@@ -36,7 +36,8 @@ Copy-Item .env.example .env
 streamlit run app/main.py
 ```
 
-Open `http://localhost:8502` (set in `.streamlit/config.toml` so it can run alongside AlphaLens on 8501).
+Open `http://localhost:8502` (set in `app/.streamlit/config.toml` so it can run alongside AlphaLens on 8501 -
+it applies whether you start it from the repo root or from `app/`).
 
 ## 📂 Project Structure
 
@@ -54,7 +55,7 @@ epl-app/
 ├── data/
 │   ├── leagues.json          # League registry (easy to extend)
 │   └── cache/                # On-disk HTTP cache
-├── .streamlit/config.toml    # Dark theme config
+├── app/.streamlit/config.toml  # Dark theme + fixed port 8502, localhost only
 ├── .env.example              # API key template
 └── requirements.txt
 ```
