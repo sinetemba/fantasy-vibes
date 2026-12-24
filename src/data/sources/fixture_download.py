@@ -60,8 +60,8 @@ class FixtureDownloadSource(DataSource):
 
         matches: List[Dict[str, Any]] = []
         for i, e in enumerate(events):
-            home = e.get("HomeTeam", "").strip()
-            away = e.get("AwayTeam", "").strip()
+            home = (e.get("HomeTeam") or "").strip()
+            away = (e.get("AwayTeam") or "").strip()
             if not home or not away:
                 continue
 

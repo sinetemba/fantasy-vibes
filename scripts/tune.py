@@ -188,7 +188,7 @@ def main():
         # Best value for this knob (excluding baseline tag).
         knob_results = [r for r in results if r[1].startswith(f"{knob}=")]
         if knob_results:
-            best_tag = min(knob_results)[1]
+            best_tag = min(knob_results, key=lambda r: r[0])[1]
             winners[knob] = float(best_tag.split("=")[1])
             setattr(pe, knob, winners[knob])
             print(f"-> adopt {knob}={winners[knob]}", flush=True)

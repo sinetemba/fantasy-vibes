@@ -1041,6 +1041,14 @@ def zone_legend_html(zones: Optional[Dict[str, int]]) -> str:
     )
 
 
+def fixture_id(m: Dict) -> str:
+    """Stable key for storing per-match predictions — falls back to a
+    home/away/date composite for feeds that emit no match_id."""
+    return m.get("match_id") or (
+        f"{m.get('home_team', '')}_{m.get('away_team', '')}_{(m.get('date') or '')[:10]}"
+    )
+
+
 def match_card_html(
     home_team: str,
     away_team: str,

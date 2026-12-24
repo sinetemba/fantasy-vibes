@@ -133,8 +133,11 @@ _RETRY_AFTER_CAP = 8.0
 
 # URLs served from expired cache after a failed refetch, timestamped —
 # lets callers flag that their data is older than the TTL implies.
+# Capped: one entry per failed URL for the process lifetime would grow
+# without bound.
 _STALE_SERVED: Dict[str, float] = {}
 _STALE_GUARD = threading.Lock()
+_STALE_MAX = 500
 
 
 def stale_served_since(ts: float) -> List[str]:
@@ -159,14 +162,16 @@ def _transient(exc: Exception) -> bool:
 
 
 def _retry_delay(response: Optional[requests.Response], attempt: int) -> float:
+    # Exponential backoff is the floor — an absent or zero Retry-After on a
+    # 429/5xx shouldn't mean "retry immediately" against a rate limiter.
+    floor = min(_RETRY_BACKOFF * (2 ** attempt), _RETRY_AFTER_CAP)
     if response is not None:
         try:
-            return min(
-                float(response.headers.get("Retry-After") or 0), _RETRY_AFTER_CAP
-            )
+            retry_after = float(response.headers.get("Retry-After") or 0)
+            return min(max(retry_after, floor), _RETRY_AFTER_CAP)
         except (TypeError, ValueError):
             pass
-    return min(_RETRY_BACKOFF * (2 ** attempt), _RETRY_AFTER_CAP)
+    return floor
 
 
 prune_cache()
@@ -261,6 +266,9 @@ def cached_get(
                     data = f.read() if raw else json.load(f)
                 with _STALE_GUARD:
                     _STALE_SERVED[url] = time.time()
+                    if len(_STALE_SERVED) > _STALE_MAX:
+                        oldest = min(_STALE_SERVED, key=_STALE_SERVED.get)
+                        del _STALE_SERVED[oldest]
                 return data
             except Exception:
                 pass

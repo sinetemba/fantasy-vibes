@@ -1,8 +1,11 @@
 """Composite data source that cascades over multiple free providers."""
 
+import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from .base import DataSource
+
+logger = logging.getLogger(__name__)
 
 
 class CompositeDataSource(DataSource):
@@ -54,7 +57,11 @@ class CompositeDataSource(DataSource):
         for source in self.match_sources:
             if not source.is_available(league_config):
                 continue
-            matches = source.get_matches(league_config, season)
+            try:
+                matches = source.get_matches(league_config, season)
+            except Exception as exc:
+                logger.warning(f"{source.name} get_matches failed: {exc}")
+                continue
             if matches:
                 return matches, source.name
         return [], None
@@ -65,7 +72,11 @@ class CompositeDataSource(DataSource):
         for source in self.standings_sources:
             if not source.is_available(league_config):
                 continue
-            standings = source.get_standings(league_config, season)
+            try:
+                standings = source.get_standings(league_config, season)
+            except Exception as exc:
+                logger.warning(f"{source.name} get_standings failed: {exc}")
+                continue
             if standings:
                 return standings, source.name
         return [], None

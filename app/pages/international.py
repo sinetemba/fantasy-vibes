@@ -12,6 +12,7 @@ from app.ui import (
     apply_theme,
     display_disclaimer,
     display_header,
+    fixture_id,
     get_league_service,
     prewarm_league_services,
     show_warning_message,
@@ -216,7 +217,7 @@ def _predict_all(matches: List[Dict[str, Any]]) -> None:
     pending = [
         m
         for m in matches
-        if _predictable(m) and m.get("match_id") not in predictions
+        if _predictable(m) and fixture_id(m) not in predictions
     ]
     if not pending:
         return
@@ -229,7 +230,7 @@ def _predict_all(matches: List[Dict[str, Any]]) -> None:
         try:
             pred = _service_for(m["competition"]).predict_fixture(m, log=False)
             pred["predicted_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            predictions[m.get("match_id")] = pred
+            predictions[fixture_id(m)] = pred
             by_comp.setdefault(m["competition"], []).append((m, pred))
         except Exception as exc:
             logger.warning(f"Prediction failed for {m.get('match_id')}: {exc}")
@@ -255,9 +256,7 @@ def _predict_all(matches: List[Dict[str, Any]]) -> None:
 def _render_match(m: Dict[str, Any]):
     home = m.get("home_team", "?")
     away = m.get("away_team", "?")
-    fixture_id = m.get("match_id") or (
-        f"{home}_{away}_{(m.get('date') or '')[:10]}"
-    )
+    fid = fixture_id(m)
     predictions = st.session_state["intl_predictions"]
 
     c_info, c_match, c_action = st.columns([1.4, 2.6, 1.2])
@@ -291,20 +290,20 @@ def _render_match(m: Dict[str, Any]):
         if m.get("status") == "full_time":
             st.caption("Completed")
         elif _predictable(m) and st.button(
-            "🔮 Predict", key=f"intl_predict_{fixture_id}", use_container_width=True
+            "🔮 Predict", key=f"intl_predict_{fid}", use_container_width=True
         ):
             with st.spinner("Loading prediction model..."):
                 comp_service = _service_for(m.get("competition"))
                 pred = comp_service.predict_fixture(m)
             pred["predicted_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            predictions[fixture_id] = pred
+            predictions[fid] = pred
             st.rerun()
 
-    if fixture_id in predictions:
+    if fid in predictions:
         try:
             comp_service = _service_for(m.get("competition")) if m.get("competition") else None
         except Exception:
             comp_service = None
         _render_prediction_summary(
-            predictions[fixture_id], home, away, service=comp_service
+            predictions[fid], home, away, service=comp_service
         )

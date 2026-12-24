@@ -4,7 +4,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from ..utils import TTL_HISTORICAL, cached_get, compute_table, sast_now, to_sast
+from ..utils import TTL_CURRENT, TTL_HISTORICAL, cached_get, compute_table, sast_now, to_sast
 from .base import DataSource
 
 logger = logging.getLogger(__name__)
@@ -93,17 +93,21 @@ class OpenfootballSource(DataSource):
     def is_available(self, league_config: Dict[str, Any]) -> bool:
         return "openfootball" in league_config
 
-    def _fetch(self, league_config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _fetch(
+        self, league_config: Dict[str, Any], season: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
         cfg = league_config.get("openfootball", {})
-        season = cfg.get("season", "2025-26")
+        current = cfg.get("season", "2025-26")
+        season = season or current
         path = cfg.get("path", "en.1.json")
         url = f"{OPENFOOTBALL_BASE}/{season}/{path}"
-        return cached_get(url, ttl_seconds=TTL_HISTORICAL)
+        ttl = TTL_CURRENT if season == current else TTL_HISTORICAL
+        return cached_get(url, ttl_seconds=ttl)
 
     def get_matches(
         self, league_config: Dict[str, Any], season: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        data = self._fetch(league_config)
+        data = self._fetch(league_config, season)
         if not data:
             return []
 

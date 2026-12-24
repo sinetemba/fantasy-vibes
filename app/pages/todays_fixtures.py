@@ -207,8 +207,7 @@ def _load_todays_fixtures(today: str) -> List[Dict[str, Any]]:
 
     # Fallback: iterate configured leagues and filter by today's date.
     fallback: List[Dict[str, Any]] = []
-    base = get_league_service("PL")
-    for code, name in base.get_leagues():
+    for code, cfg in leagues.items():
         try:
             league_service = get_league_service(code)
         except Exception as exc:
@@ -219,7 +218,7 @@ def _load_todays_fixtures(today: str) -> List[Dict[str, Any]]:
                 continue
             row = dict(m)
             row["league_code"] = code
-            row["league_name"] = name
+            row["league_name"] = cfg.get("name", code)
             fallback.append(row)
     _apply_league_postponements(fallback, leagues)
     fallback = _dedupe_fixtures(fallback)

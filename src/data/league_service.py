@@ -1,6 +1,7 @@
 """High-level service that loads league data and makes predictions."""
 
 import difflib
+import hashlib
 import json
 import logging
 import math
@@ -252,9 +253,12 @@ def _results_signature(
     matches: List[Dict[str, Any]],
     historical: List[Dict[str, Any]],
     related: Dict[str, Dict[str, Any]],
-) -> int:
+) -> str:
     """Fingerprint of every completed result feeding a training run — when
-    unchanged, a retrain would reproduce the engine already in memory."""
+    unchanged, a retrain would reproduce the engine already in memory.
+    hashlib (not hash()) so the value is stable across processes — it's
+    persisted inside model files to tell whether a saved model was
+    trained on the same results."""
     rows = [
         (
             m.get("match_id")
@@ -266,7 +270,11 @@ def _results_signature(
         for m in pool
         if m.get("status") == "full_time" and m.get("home_score") is not None
     ]
-    return hash(frozenset(rows))
+    digest = hashlib.sha256()
+    for row in sorted(map(repr, frozenset(rows))):
+        digest.update(row.encode())
+        digest.update(b"\n")
+    return digest.hexdigest()
 
 
 class LeagueService:
@@ -298,6 +306,9 @@ class LeagueService:
         self._team_contexts: Dict[str, Dict[str, Any]] = {}
         self._group_match_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
         self._form_index: Optional[Dict[str, List[Dict[str, Any]]]] = None
+        # Fuzzy team-name resolutions already logged — each mapping is
+        # worth surfacing once, not on every prediction that uses it.
+        self._fuzzy_logged: Set[Tuple[str, str]] = set()
         self.standings: List[Dict[str, Any]] = []
         self._match_source_name = None
         # Wall-clock time of the last successful data swap, for freshness UI.
@@ -312,7 +323,7 @@ class LeagueService:
         self._standings_source_name = None
         self._engine = PredictionEngine()
         # Signature of the results the current engine was trained on.
-        self._engine_signature: Optional[int] = None
+        self._engine_signature: Optional[str] = None
         # Temperature fitted on this league's settled prediction log —
         # rescales outcome probabilities when the model mis-calibrates.
         self._calibration_T: Optional[float] = None
@@ -385,7 +396,7 @@ class LeagueService:
                     # fit — reuse the in-memory engine instead of paying
                     # for a retrain or even a model-file reload.
                     engine = self._engine
-                elif self._model_is_fresh():
+                elif self._model_is_fresh(sig):
                     try:
                         engine = self._load_model()
                         self._seed_elo(engine)
@@ -393,7 +404,9 @@ class LeagueService:
                         logger.warning(f"Persisted model invalid, retraining: {exc}")
                         engine = None
             if engine is None:
-                engine = self._train_engine(matches, historical, related, match_source)
+                engine = self._train_engine(
+                    matches, historical, related, match_source, sig=sig
+                )
             contexts = self._build_team_contexts(engine, matches, standings, related)
 
             self.matches = matches
@@ -559,17 +572,18 @@ class LeagueService:
         """Retrain on the loaded data and swap the new engine in. Raises on
         failure, leaving the current engine in place."""
         with self._lock:
+            sig = _results_signature(
+                self.matches, self._historical_matches, self._related
+            )
             engine = self._train_engine(
                 self.matches, self._historical_matches, self._related,
-                self._match_source_name,
+                self._match_source_name, sig=sig,
             )
             contexts = self._build_team_contexts(
                 engine, self.matches, self.standings, self._related
             )
             self._engine = engine
-            self._engine_signature = _results_signature(
-                self.matches, self._historical_matches, self._related
-            )
+            self._engine_signature = sig
             self._team_contexts = contexts
 
     def refit_model(self):
@@ -606,7 +620,9 @@ class LeagueService:
                 m.get("match_id") for m in self.matches if m.get("status") == "full_time"
             }
             # If games just finished, the model's inputs changed — refit so
-            # the very next prediction reflects the latest results.
+            # the very next prediction reflects the latest results. The
+            # signature diff also catches results arriving on rows without
+            # match_ids (some feeds emit none).
             new_results = [
                 m
                 for m in matches
@@ -614,21 +630,25 @@ class LeagueService:
                 and m.get("match_id")
                 and m.get("match_id") not in prev_ft
             ]
+            new_sig = _results_signature(
+                matches, self._historical_matches, self._related
+            )
             standings, engine, contexts = self.standings, self._engine, self._team_contexts
-            new_sig = None
-            if new_results:
+            if new_results or new_sig != self._engine_signature:
                 # Positions/PPG move when results land — patch the table and
                 # rebuild contexts against the refitted engine.
-                standings = self._apply_results_to_standings(self.standings, new_results)
+                if new_results:
+                    standings = self._apply_results_to_standings(
+                        self.standings, new_results
+                    )
                 try:
                     engine = self._train_engine(
-                        matches, self._historical_matches, self._related, match_source
-                    )
-                    new_sig = _results_signature(
-                        matches, self._historical_matches, self._related
+                        matches, self._historical_matches, self._related,
+                        match_source, sig=new_sig,
                     )
                 except Exception as exc:
                     logger.warning(f"Model refit failed for {self._current_code}: {exc}")
+                    new_sig = None
                 contexts = self._build_team_contexts(
                     engine, matches, standings, self._related
                 )
@@ -846,7 +866,16 @@ class LeagueService:
             if t.lower().strip() == team_lower:
                 return t
         matches = difflib.get_close_matches(team, pool, n=1, cutoff=0.75)
-        return matches[0] if matches else team
+        if not matches:
+            return team
+        resolved = matches[0]
+        # Fuzzy merges are silent by design but a wrong one feeds another
+        # team's stats into predictions — keep each distinct mapping
+        # traceable in the log.
+        if (team, resolved) not in self._fuzzy_logged:
+            self._fuzzy_logged.add((team, resolved))
+            logger.info(f"Fuzzy team match in {self._current_code}: '{team}' -> '{resolved}'")
+        return resolved
 
     def get_team_stats(self, team: str) -> Optional[Dict[str, Any]]:
         standings = self.get_standings()
@@ -951,22 +980,35 @@ class LeagueService:
     def _model_path(self) -> Path:
         return MODEL_CACHE_DIR / f"{self._current_code}_model.json"
 
-    def _model_is_fresh(self) -> bool:
+    def _model_is_fresh(self, sig: str) -> bool:
+        """A persisted model only counts as fresh when it was trained on
+        the same results as the data just fetched — mtime alone can't
+        tell a model another process retrained on older data."""
         path = self._model_path()
-        if not path.exists():
-            return False
         try:
-            return (time.time() - path.stat().st_mtime) < MODEL_TTL
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
         except Exception:
             return False
+        saved = data.get("results_signature")
+        if saved is None:
+            # Pre-signature model file — keep the old mtime heuristic.
+            try:
+                return (time.time() - path.stat().st_mtime) < MODEL_TTL
+            except Exception:
+                return False
+        return saved == sig
 
-    def _save_model(self, engine: PredictionEngine) -> None:
+    def _save_model(self, engine: PredictionEngine, sig: Optional[str] = None) -> None:
         if not engine.fitted:
             return
         try:
             MODEL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            data = engine.to_dict()
+            if sig is not None:
+                data["results_signature"] = sig
             with open(self._model_path(), "w", encoding="utf-8") as f:
-                json.dump(engine.to_dict(), f, indent=2)
+                json.dump(data, f, indent=2)
         except Exception as exc:
             logger.warning(f"Could not save model: {exc}")
 
@@ -1029,6 +1071,7 @@ class LeagueService:
         historical: List[Dict[str, Any]],
         related: Dict[str, Dict[str, Any]],
         match_source: Optional[str],
+        sig: Optional[str] = None,
     ) -> PredictionEngine:
         """Train, persist and seed a new engine on current + historical
         matches. Never touches self — callers swap the result in."""
@@ -1044,7 +1087,7 @@ class LeagueService:
             initial_elo=self._elo_seed(),
             primary_competition=self._current_code,
         )
-        self._save_model(engine)
+        self._save_model(engine, sig)
         self._seed_elo(engine)
         return engine
 

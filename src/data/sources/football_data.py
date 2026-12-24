@@ -168,13 +168,18 @@ class FootballDataSource(DataSource):
         standings = data["standings"]
         if not standings or not isinstance(standings, list):
             return []
-        table = standings[0].get("table", [])
+        # football-data.org returns TOTAL/HOME/AWAY splits for leagues and one
+        # TOTAL table per group for group-stage competitions — keep every
+        # TOTAL table so multi-group comps don't lose all but the first group.
+        tables = [s for s in standings if s.get("type") == "TOTAL"] or standings
+        multi_group = len(tables) > 1
 
         rows = []
-        for row in table:
-            team = (row.get("team") or {}).get("name", "")
-            rows.append(
-                {
+        for standing in tables:
+            group = standing.get("group")
+            for row in standing.get("table", []):
+                team = (row.get("team") or {}).get("name", "")
+                entry = {
                     "position": row.get("position"),
                     "team": team,
                     "played": row.get("playedGames", 0),
@@ -187,5 +192,7 @@ class FootballDataSource(DataSource):
                     "points": row.get("points", 0),
                     "form": row.get("form", ""),
                 }
-            )
+                if multi_group and group:
+                    entry["group"] = group
+                rows.append(entry)
         return rows

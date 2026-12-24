@@ -21,7 +21,11 @@ PSL_GET_URL = "https://www.psl.co.za/MatchCentre/Get/"
 REQUEST_TIMEOUT = 20
 HTML_CACHE_TTL = 1800  # 30 minutes
 PSL_CACHE_FILE = CACHE_DIR / "psl_matchcentre.html"
-LOG_CACHE_FILE = CACHE_DIR / "psl_log.html"
+
+
+def _log_cache_file(slug: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", slug)
+    return CACHE_DIR / f"psl_log_{safe}.html"
 
 # Known bad labels on the PSL site where a stadium name leaks into the team field,
 # plus name variants to align with the TheSportsDB spelling.
@@ -247,9 +251,10 @@ class PSLScraperSource(DataSource):
             return []
 
     def _fetch_log_html(self, slug: str) -> str:
+        cache_file = _log_cache_file(slug)
         try:
-            if LOG_CACHE_FILE.exists() and LOG_CACHE_FILE.stat().st_mtime > time.time() - cache_ttl(HTML_CACHE_TTL):
-                return LOG_CACHE_FILE.read_text(encoding="utf-8")
+            if cache_file.exists() and cache_file.stat().st_mtime > time.time() - cache_ttl(HTML_CACHE_TTL):
+                return cache_file.read_text(encoding="utf-8")
             r = requests.get(
                 PSL_GET_URL,
                 params={"leaqueName": slug, "hasLog": "true", "isMatchCentrePage": "true"},
@@ -268,12 +273,12 @@ class PSLScraperSource(DataSource):
             html = r.text
             if "table-standings-logs" not in html:
                 return ""
-            LOG_CACHE_FILE.write_text(html, encoding="utf-8")
+            cache_file.write_text(html, encoding="utf-8")
             return html
         except Exception as exc:
             logger.warning(f"PSL log request failed: {exc}")
-            if LOG_CACHE_FILE.exists():
-                return LOG_CACHE_FILE.read_text(encoding="utf-8")
+            if cache_file.exists():
+                return cache_file.read_text(encoding="utf-8")
             return ""
 
     @staticmethod

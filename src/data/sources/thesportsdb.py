@@ -33,6 +33,15 @@ def _normalize_team(name: str) -> str:
     return name.strip()
 
 
+def _int(value: Any) -> int:
+    """TheSportsDB sometimes returns "" or null in numeric fields — one dirty
+    row shouldn't kill the whole standings table."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
 class TheSportsDBSource(DataSource):
     """Provider that reads from thesportsdb.com."""
 
@@ -227,16 +236,16 @@ class TheSportsDBSource(DataSource):
             team = _normalize_team(row.get("strTeam", ""))
             rows.append(
                 {
-                    "position": int(row.get("intRank", 0)) or None,
+                    "position": _int(row.get("intRank")) or None,
                     "team": team,
-                    "played": int(row.get("intPlayed", 0)),
-                    "won": int(row.get("intWin", 0)),
-                    "drawn": int(row.get("intDraw", 0)),
-                    "lost": int(row.get("intLoss", 0)),
-                    "goals_for": int(row.get("intGoalsFor", 0)),
-                    "goals_against": int(row.get("intGoalsAgainst", 0)),
-                    "goal_difference": int(row.get("intGoalDifference", 0)),
-                    "points": int(row.get("intPoints", 0)),
+                    "played": _int(row.get("intPlayed")),
+                    "won": _int(row.get("intWin")),
+                    "drawn": _int(row.get("intDraw")),
+                    "lost": _int(row.get("intLoss")),
+                    "goals_for": _int(row.get("intGoalsFor")),
+                    "goals_against": _int(row.get("intGoalsAgainst")),
+                    "goal_difference": _int(row.get("intGoalDifference")),
+                    "points": _int(row.get("intPoints")),
                     "form": row.get("strForm", ""),
                 }
             )

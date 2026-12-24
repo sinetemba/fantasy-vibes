@@ -210,7 +210,9 @@ def history_rows(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for e in entries:
         probs = {k: float(e.get(f) or 0.0) for k, f in
                  (("home_win", "p_home"), ("draw", "p_draw"), ("away_win", "p_away"))}
-        pick = max(probs, key=probs.get)
+        # All-zero probs (e.g. logged before the model ran) have no real pick —
+        # max() would just return "home_win" and display a bogus selection.
+        pick = max(probs, key=probs.get) if any(probs.values()) else None
         if e.get("result"):
             score = f"{e.get('home_score')}-{e.get('away_score')}"
             verdict = "✅" if e.get("correct") else "❌"
@@ -223,7 +225,7 @@ def history_rows(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "League": league_name(e.get("league")),
             "Match": f"{e.get('home_team')} vs {e.get('away_team')}",
             "Home / Draw / Away": " / ".join(_pct(probs[k]) for k in _PICK_LABELS),
-            "Pick": _PICK_LABELS[pick],
+            "Pick": _PICK_LABELS[pick] if pick else "—",
             "Confidence": (e.get("confidence") or "—").capitalize(),
             "Predicted score": e.get("predicted_score") or "—",
             "Result": score,

@@ -15,6 +15,7 @@ from app.ui import (
     apply_theme,
     display_disclaimer,
     display_header,
+    fixture_id,
     form_badges_html,
     prediction_drivers,
     prediction_summary_html,
@@ -154,7 +155,7 @@ def _render_filters(matches: List[Dict[str, Any]], service: LeagueService):
                         )
                         continue
                     pred["predicted_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    predictions[m.get("match_id")] = pred
+                    predictions[fixture_id(m)] = pred
                     pairs.append((m, pred))
                 if pairs:
                     prediction_log.record(service.get_current_code(), pairs)
@@ -221,9 +222,7 @@ def _apply_filters(matches: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _render_fixture(service: LeagueService, m: Dict[str, Any]):
-    fixture_id = m.get("match_id") or (
-        f"{m.get('home_team', '')}_{m.get('away_team', '')}_{(m.get('date') or '')[:10]}"
-    )
+    fid = fixture_id(m)
     predictions = st.session_state["fixture_predictions"]
     home = m.get("home_team", "?")
     away = m.get("away_team", "?")
@@ -262,18 +261,18 @@ def _render_fixture(service: LeagueService, m: Dict[str, Any]):
             st.caption("Completed")
         elif m.get("status") in ("postponed", "cancelled"):
             st.caption(m["status"].capitalize())
-        elif st.button("🔮 Predict", key=f"predict_{fixture_id}", use_container_width=True):
+        elif st.button("🔮 Predict", key=f"predict_{fid}", use_container_width=True):
             try:
                 pred = service.predict_fixture(m)
             except Exception as exc:
                 st.error(f"Prediction failed: {exc}")
             else:
                 pred["predicted_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                predictions[fixture_id] = pred
+                predictions[fid] = pred
                 st.rerun()
 
-    if fixture_id in predictions:
-        _render_prediction_summary(predictions[fixture_id], home, away, service=service)
+    if fid in predictions:
+        _render_prediction_summary(predictions[fid], home, away, service=service)
 
 
 def _render_prediction_summary(

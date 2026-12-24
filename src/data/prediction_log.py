@@ -36,6 +36,9 @@ GOAL_LINE_FIELDS = {"1.5": "p_over15", "2.5": "p_over25", "3.5": "p_over35"}
 
 _lock = threading.Lock()
 _entries: Optional[Dict[str, Dict[str, Any]]] = None
+# File mtime when _entries was last read/written — lets a second writer's
+# changes be picked up instead of silently clobbered on our next save.
+_entries_mtime: Optional[float] = None
 
 
 def kickoff_sast(raw: Optional[str]) -> Optional[datetime]:
@@ -68,16 +71,47 @@ def _migrate_legacy() -> None:
         logger.warning(f"Could not move legacy prediction log: {exc}")
 
 
+def _mtime() -> Optional[float]:
+    try:
+        return LOG_PATH.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _read_file() -> Dict[str, Dict[str, Any]]:
+    with open(LOG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f).get("entries", {})
+
+
 def _load() -> Dict[str, Dict[str, Any]]:
-    global _entries
-    if _entries is None:
-        _migrate_legacy()
+    global _entries, _entries_mtime
+    if _entries is not None:
+        # Another process (retrain.py, a second app instance) may have
+        # written since we loaded — resync so saves merge rather than
+        # silently discard its entries.
+        mtime = _mtime()
+        if mtime is None or mtime == _entries_mtime:
+            return _entries
         try:
-            with open(LOG_PATH, "r", encoding="utf-8") as f:
-                _entries = json.load(f).get("entries", {})
+            _entries = _read_file()
+            _entries_mtime = mtime
+        except Exception:
+            pass  # keep the in-memory copy; the file may be mid-write
+        return _entries
+    _migrate_legacy()
+    try:
+        _entries = _read_file()
+    except FileNotFoundError:
+        _entries = {}
+    except Exception as exc:
+        # Retry once — a read landing mid-replace can fail transiently and
+        # shouldn't cost the whole track record.
+        try:
+            time.sleep(0.2)
+            _entries = _read_file()
         except FileNotFoundError:
             _entries = {}
-        except Exception as exc:
+        except Exception:
             # Set the unreadable file aside rather than letting the next
             # save overwrite it — it may be recoverable by hand.
             aside = LOG_PATH.with_name(
@@ -93,6 +127,7 @@ def _load() -> Dict[str, Dict[str, Any]]:
                 + f". Daily backups are in {_backup_dir()}."
             )
             _entries = {}
+    _entries_mtime = _mtime()
     return _entries
 
 
@@ -115,16 +150,27 @@ def _backup_daily() -> None:
 
 
 def _save(entries: Dict[str, Dict[str, Any]]) -> None:
-    cutoff = sast_now() - timedelta(days=RETENTION_DAYS)
-    for key in [k for k, e in entries.items() if (kickoff_sast(e["date"]) or cutoff) <= cutoff]:
-        del entries[key]
+    global _entries_mtime
     _backup_daily()
     try:
+        # If another process wrote since our last load, keep its entries —
+        # ours win on shared keys (newer prediction), theirs fill gaps.
+        mtime = _mtime()
+        if mtime is not None and mtime != _entries_mtime:
+            try:
+                for k, v in _read_file().items():
+                    entries.setdefault(k, v)
+            except Exception:
+                pass
+        cutoff = sast_now() - timedelta(days=RETENTION_DAYS)
+        for key in [k for k, e in entries.items() if (kickoff_sast(e["date"]) or cutoff) <= cutoff]:
+            del entries[key]
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = LOG_PATH.with_name(LOG_PATH.name + ".tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"version": 1, "entries": entries}, f)
         os.replace(tmp, LOG_PATH)
+        _entries_mtime = _mtime()
     except Exception as exc:
         logger.warning(f"Could not save prediction log: {exc}")
 

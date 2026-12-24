@@ -1107,7 +1107,8 @@ class PredictionEngine:
             [_poisson_pmf(i, home_exp) * _poisson_pmf(j, away_exp) for j in range(7)]
             for i in range(7)
         ]
-        _apply_dixon_coles(matrix, home_exp, away_exp, self.dc_rho)
+        rho = self.comp_rho.get(str(competition), self.dc_rho)
+        _apply_dixon_coles(matrix, home_exp, away_exp, rho)
         best_score, max_prob = self._modal_score(matrix, home_win, draw, away_win)
         goal_markets = _goal_markets(matrix)
 

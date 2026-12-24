@@ -79,11 +79,12 @@ def _dedupe_events(
         if pairing(k) != pairing(e):
             return False
         day, kday = _event_day(e), _event_day(k)
-        if day is None or kday is None or abs((day - kday).days) <= 1:
+        if day is not None and kday is not None and abs((day - kday).days) <= 1:
             return True
         # Same pairing in the same round is also a dupe when at least one
         # entry is an unconfirmed-time placeholder — two timed entries in
-        # one round may be genuinely distinct fixtures.
+        # one round may be genuinely distinct fixtures. When a date is
+        # missing, the round match is required to call it a dupe.
         er, kr = round_id(e), round_id(k)
         return er is not None and er == kr and not (timed(e) and timed(k))
 
