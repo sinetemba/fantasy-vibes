@@ -375,6 +375,35 @@ def _apply_dixon_coles(
                 matrix[i][j] /= total
 
 
+def _poisson_tail(k: int, lam: float) -> float:
+    """P(X > k) under Poisson(lam) — the mass a k-goal-truncated matrix drops."""
+    return 1.0 - sum(_poisson_pmf(i, lam) for i in range(k + 1))
+
+
+def _score_matrix(home_exp: float, away_exp: float, rho: float) -> List[List[float]]:
+    """Dixon-Coles-adjusted score matrix, normalised to sum to 1.
+
+    The cutoff grows past 6 goals until the truncated tail is negligible —
+    high-scoring matchups (λ near MAX_EXPECTED_GOALS) would otherwise lose
+    a real share of probability mass. Renormalised unconditionally so goal
+    markets and scoreline probabilities stay consistent even when rho == 0
+    (the DC adjustment only normalises when it actually reweights)."""
+    n = 6
+    while n < 12 and (
+        _poisson_tail(n, home_exp) > 0.001 or _poisson_tail(n, away_exp) > 0.001
+    ):
+        n += 1
+    matrix = [
+        [_poisson_pmf(i, home_exp) * _poisson_pmf(j, away_exp) for j in range(n + 1)]
+        for i in range(n + 1)
+    ]
+    _apply_dixon_coles(matrix, home_exp, away_exp, rho)
+    total = sum(sum(row) for row in matrix)
+    if total > 0:
+        matrix = [[p / total for p in row] for row in matrix]
+    return matrix
+
+
 _warned_unrated: set = set()
 
 
@@ -459,8 +488,9 @@ class PredictionEngine:
             return
 
         df = pd.DataFrame(records)
-        # Feeds store naive SAST kickoffs; only a few carry offsets. Parse
-        # everything, then reinterpret the naive rows as SAST → UTC so
+        # Contract: every source routes kickoffs through utils.to_sast, so
+        # match["date"] is either naive SAST or a tz-aware ISO string —
+        # never naive UTC. Reinterpret the naive rows as SAST → UTC so
         # dedup and recency weights compare real instants, not zones.
         naive = ~df["date"].astype(str).str.contains(
             r"(?:Z|[+-]\d{2}:?\d{2})$", regex=True
@@ -736,7 +766,6 @@ class PredictionEngine:
             home = row.home_team
             away = row.away_team
             hs, aws = row.home_score, row.away_score
-            weight = getattr(row, "weight", 1.0)
 
             expected = _expected_score(self.elo[home] + home_field, self.elo[away])
             if hs > aws:
@@ -748,6 +777,9 @@ class PredictionEngine:
 
             # Scale k by the winning margin — a 5-0 moves ratings ~2.6x more
             # than a 1-0; draws use 0.6k so they still shift ratings a little.
+            # The recency weight deliberately does NOT dampen updates —
+            # early-season results are when priors are least accurate, so
+            # muting them would bias ratings toward stale priors twice over.
             margin = abs(hs - aws)
             k_eff = k * min(4.0, max(0.6, math.log2(margin + 1)))
             # Cross-competition matches inform strength but move ratings
@@ -756,7 +788,7 @@ class PredictionEngine:
             comp = getattr(row, "competition", None)
             if self._primary_competition and comp != self._primary_competition:
                 k_eff *= CROSS_COMP_ELO_K_SCALE
-            delta = k_eff * weight * (actual - expected)
+            delta = k_eff * (actual - expected)
             self.elo[home] += delta
             self.elo[away] -= delta
 
@@ -859,10 +891,13 @@ class PredictionEngine:
         home_factor = min(FORM_FACTOR_MAX, max(FORM_FACTOR_MIN, home_factor))
         away_factor = min(FORM_FACTOR_MAX, max(FORM_FACTOR_MIN, away_factor))
 
+        # Form adjusts attack only — also dividing defense by the same
+        # factor would count one noisy form signal twice in each fixture's
+        # xG (once scoring, once conceding).
         home_attack = self.home_attack.get(home_team, 1.0) * home_factor
-        home_defense = self.home_defense.get(home_team, 1.0) / home_factor
+        home_defense = self.home_defense.get(home_team, 1.0)
         away_attack = self.away_attack.get(away_team, 1.0) * away_factor
-        away_defense = self.away_defense.get(away_team, 1.0) / away_factor
+        away_defense = self.away_defense.get(away_team, 1.0)
 
         # Convert competition-normalised ratings to the target
         # competition's scoring baseline. The venue-specific ratings were
@@ -895,20 +930,13 @@ class PredictionEngine:
 
         # Poisson-based outcome and score matrix, with the Dixon-Coles
         # low-score correction applied before outcomes are tallied.
-        max_goals = 6
-        matrix = [
-            [
-                _poisson_pmf(i, home_exp) * _poisson_pmf(j, away_exp)
-                for j in range(max_goals + 1)
-            ]
-            for i in range(max_goals + 1)
-        ]
         rho = self.comp_rho.get(str(competition), self.dc_rho)
-        _apply_dixon_coles(matrix, home_exp, away_exp, rho)
+        matrix = _score_matrix(home_exp, away_exp, rho)
+        n = len(matrix)
         poisson_home_win = poisson_draw = poisson_away_win = 0.0
 
-        for i in range(max_goals + 1):
-            for j in range(max_goals + 1):
+        for i in range(n):
+            for j in range(n):
                 p = matrix[i][j]
                 if i > j:
                     poisson_home_win += p
@@ -1103,12 +1131,8 @@ class PredictionEngine:
             ),
         )
 
-        matrix = [
-            [_poisson_pmf(i, home_exp) * _poisson_pmf(j, away_exp) for j in range(7)]
-            for i in range(7)
-        ]
         rho = self.comp_rho.get(str(competition), self.dc_rho)
-        _apply_dixon_coles(matrix, home_exp, away_exp, rho)
+        matrix = _score_matrix(home_exp, away_exp, rho)
         best_score, max_prob = self._modal_score(matrix, home_win, draw, away_win)
         goal_markets = _goal_markets(matrix)
 

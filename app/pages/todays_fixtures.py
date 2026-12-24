@@ -341,6 +341,7 @@ def render(service: LeagueService):
         if st.button("🔄 Refresh", use_container_width=True):
             _clear_cache()
             st.session_state["today_predictions"] = {}
+            st.session_state.pop("today_pred_attempted", None)
             st.rerun()
     with c3:
         if st.button("🔮 Regenerate Predictions", use_container_width=True):
@@ -361,7 +362,12 @@ def render(service: LeagueService):
     # league may trigger a full service build (fetch + model fit), so an
     # uncapped pass can block the page for a long time on a cold cache.
     # Marquee fixtures (national ratings + competition bonus) go first.
-    if not st.session_state["today_predictions"]:
+    # The attempted flag stops an all-failed run from retrying the whole
+    # prediction storm on every rerun.
+    if not st.session_state["today_predictions"] and not st.session_state.get(
+        "today_pred_attempted"
+    ):
+        st.session_state["today_pred_attempted"] = True
         ranked = sorted(visible_matches, key=match_importance, reverse=True)
         to_predict = ranked[:AUTO_PREDICT_LIMIT]
         if to_predict:

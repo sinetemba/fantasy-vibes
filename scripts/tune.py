@@ -84,13 +84,14 @@ def score_league(lg):
     """Walk-forward evaluation under the current module constants."""
     rows = []
     code = lg["code"]
-    seed = lg["svc"]._elo_seed()
     for day, matches in lg["days"]:
         train = [m for m in lg["pool"] if (m.get("date") or "")[:10] < day]
         if not train:
             continue
         eng = pe.PredictionEngine()
-        eng.fit(train, initial_elo=seed, primary_competition=code)
+        # Flat Elo seed — present-day squad values/rankings would leak
+        # future information into historic walk-forward fits.
+        eng.fit(train, primary_competition=code)
         ctx = contexts_for(train, code)
         for m in matches:
             home, away = m["home_team"], m["away_team"]

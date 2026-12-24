@@ -14,7 +14,7 @@ from app.ui import (
     show_info_message,
 )
 from src.data import LeagueService
-from src.data.utils import is_upcoming
+from src.data.utils import is_upcoming, to_sast
 
 
 def _render_favourite_team(service: LeagueService, team: str):
@@ -51,6 +51,10 @@ def _render_favourite_team(service: LeagueService, team: str):
         st.markdown("**Next match**")
         try:
             dt = datetime.fromisoformat(next_match.get("date")) if next_match.get("date") else None
+            # Tz-aware feed timestamps convert to SAST — naive values are
+            # already SAST by source contract.
+            if dt is not None and dt.tzinfo is not None:
+                dt = to_sast(dt)
             kickoff = dt.strftime("%a, %d %b %Y %H:%M") if dt else ""
         except Exception:
             kickoff = ""

@@ -15,6 +15,8 @@ from app.ui import (
     fixture_id,
     get_league_service,
     prewarm_league_services,
+    safe_html,
+    show_error_message,
     show_warning_message,
 )
 from src.data import LeagueService, prediction_log
@@ -271,7 +273,7 @@ def _render_match(m: Dict[str, Any]):
             time = "TBC"
         st.markdown(
             f"""**{time}**  
-<span style='color:#a0a0a0; font-size:0.8rem;'>{m.get('competition_name', '')}</span>""",
+<span style='color:#a0a0a0; font-size:0.8rem;'>{safe_html(m.get('competition_name', ''))}</span>""",
             unsafe_allow_html=True,
         )
 
@@ -292,12 +294,17 @@ def _render_match(m: Dict[str, Any]):
         elif _predictable(m) and st.button(
             "🔮 Predict", key=f"intl_predict_{fid}", use_container_width=True
         ):
-            with st.spinner("Loading prediction model..."):
-                comp_service = _service_for(m.get("competition"))
-                pred = comp_service.predict_fixture(m)
-            pred["predicted_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            predictions[fid] = pred
-            st.rerun()
+            try:
+                with st.spinner("Loading prediction model..."):
+                    comp_service = _service_for(m.get("competition"))
+                    pred = comp_service.predict_fixture(m)
+            except Exception as exc:
+                logger.warning(f"Prediction failed for {m.get('match_id')}: {exc}")
+                show_error_message("Could not predict this fixture right now.")
+            else:
+                pred["predicted_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                predictions[fid] = pred
+                st.rerun()
 
     if fid in predictions:
         try:

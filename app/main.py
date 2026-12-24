@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -264,6 +265,10 @@ def render_sidebar():
                 f"📅 No upcoming fixtures — data ends {ends_on} "
                 "(off-season or a stale feed)."
             )
+        # The service is a shared cache_resource — refresh() mutates data
+        # for every session, and the button blocks until it returns.
+        # Intended: this is a single-user local app (localhost:8502) where
+        # one viewer's refresh refreshing everyone is the desired behavior.
         if st.button("🔄 Refresh data", use_container_width=True):
             with st.spinner("Refreshing…"):
                 service.refresh()
@@ -317,8 +322,12 @@ def render_page():
     except Exception as e:
         logger.error(f"Error rendering {page}: {e}", exc_info=True)
         st.error(f"Could not load the {page} page. Please refresh.")
-        with st.expander("Error details"):
-            st.exception(e)
+        # Tracebacks leak file paths/internals — only show them when the
+        # app is run with FV_DEBUG set (localhost is the norm, but the
+        # expander shouldn't expose internals if it's ever deployed).
+        if os.getenv("FV_DEBUG"):
+            with st.expander("Error details"):
+                st.exception(e)
 
 
 def main():

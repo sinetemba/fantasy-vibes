@@ -1,5 +1,6 @@
 """Match predictions page with visual analytics."""
 
+import logging
 from datetime import datetime
 
 import streamlit as st
@@ -26,6 +27,8 @@ from app.ui import (
     top_scorelines,
 )
 from src.data import LeagueService
+
+logger = logging.getLogger(__name__)
 
 
 def render(service: LeagueService):
@@ -74,7 +77,12 @@ def render(service: LeagueService):
         if home == away:
             show_error_message("Please select two different teams.")
             return
-        pred = service.predict(home, away, neutral=neutral)
+        try:
+            pred = service.predict(home, away, neutral=neutral)
+        except Exception as exc:
+            logger.warning(f"Prediction failed for {home} vs {away}: {exc}")
+            show_error_message("Could not generate a prediction right now — try refreshing the data.")
+            return
         st.session_state["last_prediction"] = pred
 
     if "last_prediction" in st.session_state:
@@ -106,7 +114,7 @@ def _display_prediction(pred, service: LeagueService):
     # Verdict first — it's what people read — then the one outcome bar and
     # the reasons behind it.
     st.markdown(
-        f"<div style='font-size:1.6rem;font-weight:800;color:#00ff85;margin:0.25rem 0;'>"
+        f"<div style='font-size:1.6rem;font-weight:800;color:var(--fv-accent);margin:0.25rem 0;'>"
         f"{safe_html(prediction_verdict(pred))}{confidence_badge_html(pred)}</div>"
         f"{outcome_bar_html(pred)}",
         unsafe_allow_html=True,

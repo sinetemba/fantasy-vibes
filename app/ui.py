@@ -573,6 +573,8 @@ DARK_CSS = """
         --fv-accent: #00ff85;
         --fv-muted: #a0a0a0;
         --fv-border: #2c3e50;
+        --fv-card: #1f2833;
+        --fv-text: #f5f6f7;
     }
     .main > div { padding: 0rem 1rem; }
 

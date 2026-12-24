@@ -17,6 +17,7 @@ from src.data import LeagueService, odds, prediction_log
 
 WINDOWS = {"Last 30 days": 30, "Last 90 days": 90, "Last 365 days": 365}
 _PICK_LABELS = {"home_win": "Home", "draw": "Draw", "away_win": "Away"}
+MAX_HISTORY_ROWS = 200
 
 
 def render(service: LeagueService):
@@ -265,7 +266,12 @@ def _render_history(days: int, service: LeagueService) -> None:
     if not entries:
         st.caption("Nothing matches this filter.")
         return
-    st.dataframe(pd.DataFrame(history_rows(entries)), hide_index=True, use_container_width=True)
+    # Fixture pages batch-log weeks ahead — cap the table so a growing log
+    # doesn't make every rerun heavy.
+    shown = entries[:MAX_HISTORY_ROWS]
+    if len(entries) > len(shown):
+        st.caption(f"Showing the {len(shown)} most recent of {len(entries)} logged predictions.")
+    st.dataframe(pd.DataFrame(history_rows(shown)), hide_index=True, use_container_width=True)
     st.caption(
         "Each row is the last prediction made before kickoff. ⏳ = not played "
         "or result not in yet. Kickoffs in SAST."

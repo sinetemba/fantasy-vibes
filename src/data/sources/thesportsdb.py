@@ -14,11 +14,23 @@ API_BASE = "https://www.thesportsdb.com/api/v1/json"
 
 STATUS_MAP = {
     "FT": "full_time",
+    "AET": "full_time",
+    "PEN": "full_time",
+    "Match Finished": "full_time",
+    "AWARDED": "full_time",
+    "WO": "full_time",
     "NS": "scheduled",
     "LIVE": "live",
     "HT": "half_time",
+    "1H": "live",
+    "2H": "live",
+    "ET": "live",
+    "P": "live",
+    "SUSP": "live",
+    "INT": "live",
     "POSTP": "postponed",
     "CANC": "cancelled",
+    "ABD": "cancelled",
 }
 
 

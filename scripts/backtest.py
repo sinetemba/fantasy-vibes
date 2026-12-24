@@ -86,7 +86,10 @@ def evaluate_league(code, last_n):
         if not train:
             continue
         eng = PredictionEngine()
-        eng.fit(train, initial_elo=svc._elo_seed(), primary_competition=code)
+        # No _elo_seed() here — squad values/national rankings are
+        # present-day data; seeding historic walk-forward fits with them
+        # is look-ahead leakage that flatters the reported accuracy.
+        eng.fit(train, primary_competition=code)
         ctx = _contexts_from_table(train, code)
         for m in by_day[day]:
             home, away = m["home_team"], m["away_team"]

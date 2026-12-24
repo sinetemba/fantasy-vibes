@@ -1,5 +1,6 @@
 """Live matches page showing live, recent and upcoming fixtures."""
 
+import time
 from datetime import datetime, timedelta
 
 import streamlit as st
@@ -14,7 +15,7 @@ from app.ui import (
     show_warning_message,
 )
 from src.data import LeagueService
-from src.data.utils import bust_live_cache, is_upcoming, sast_now
+from src.data.utils import bust_live_cache, is_upcoming, sast_now, to_sast
 
 
 def _refresh(service: LeagueService):
@@ -56,8 +57,12 @@ def render(service: LeagueService):
             if interval:
                 # Live data only: bypass HTTP TTLs for this fragment's fetch
                 # and re-pull just the match list — standings/model untouched.
-                bust_live_cache(60)
-                service.refresh_live_matches()
+                # Gate on last_refreshed so N concurrent viewers share one
+                # refresh instead of each firing their own fetch storm.
+                last = service.last_refreshed or 0
+                if time.time() - last >= interval:
+                    bust_live_cache(60)
+                    service.refresh_live_matches()
             _render_match_lists(service)
 
         _live_body()
@@ -137,6 +142,10 @@ def _render_match(m):
     if m.get("date"):
         try:
             dt = datetime.fromisoformat(m["date"])
+            # Tz-aware feed timestamps convert to SAST before display —
+            # naive values are already SAST by source contract.
+            if dt.tzinfo is not None:
+                dt = to_sast(dt)
             if m.get("status") == "scheduled":
                 time = dt.strftime("%a, %d %b · %H:%M")
             elif m.get("status") == "full_time":

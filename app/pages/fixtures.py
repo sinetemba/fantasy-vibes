@@ -19,6 +19,7 @@ from app.ui import (
     form_badges_html,
     prediction_drivers,
     prediction_summary_html,
+    safe_html,
     show_warning_message,
 )
 from src.data import LeagueService, prediction_log
@@ -142,23 +143,28 @@ def _render_filters(matches: List[Dict[str, Any]], service: LeagueService):
             predictions = st.session_state["fixture_predictions"]
             all_scheduled = [m for m in filtered if m.get("status") == "scheduled"]
             to_predict = all_scheduled[:MAX_BATCH_PREDICTIONS]
-            with st.spinner(f"Predicting {len(to_predict)} fixtures..."):
-                failed = []
-                pairs = []
-                for m in to_predict:
-                    try:
-                        pred = service.predict_fixture(m, log=False)
-                    except Exception as exc:
-                        logger.warning(f"Prediction failed for {m.get('match_id')}: {exc}")
-                        failed.append(
-                            f"{m.get('home_team', '?')} v {m.get('away_team', '?')}"
-                        )
-                        continue
+            progress = st.progress(0, text=f"Predicting {len(to_predict)} fixtures…")
+            failed = []
+            pairs = []
+            for i, m in enumerate(to_predict):
+                try:
+                    pred = service.predict_fixture(m, log=False)
+                except Exception as exc:
+                    logger.warning(f"Prediction failed for {m.get('match_id')}: {exc}")
+                    failed.append(
+                        f"{m.get('home_team', '?')} v {m.get('away_team', '?')}"
+                    )
+                else:
                     pred["predicted_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     predictions[fixture_id(m)] = pred
                     pairs.append((m, pred))
-                if pairs:
-                    prediction_log.record(service.get_current_code(), pairs)
+                progress.progress(
+                    (i + 1) / len(to_predict),
+                    text=f"Predicted {m.get('home_team', '?')} v {m.get('away_team', '?')}",
+                )
+            progress.empty()
+            if pairs:
+                prediction_log.record(service.get_current_code(), pairs)
             msg = f"Predicted {len(to_predict) - len(failed)} of {len(to_predict)} displayed matches"
             if len(all_scheduled) > MAX_BATCH_PREDICTIONS:
                 msg += f" (capped at {MAX_BATCH_PREDICTIONS})"
@@ -239,7 +245,7 @@ def _render_fixture(service: LeagueService, m: Dict[str, Any]):
             time = "TBC"
         st.markdown(
             f"""**{time}**  
-<span style='color:#a0a0a0; font-size:0.8rem;'>{m.get('round', '')}</span>""",
+<span style='color:#a0a0a0; font-size:0.8rem;'>{safe_html(m.get('round', ''))}</span>""",
             unsafe_allow_html=True,
         )
 
