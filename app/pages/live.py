@@ -77,7 +77,10 @@ def _within_live_window(m) -> bool:
     past-dated 'scheduled' feed leftovers don't belong here."""
     raw = m.get("date") or ""
     try:
-        kickoff = datetime.fromisoformat(raw).replace(tzinfo=None)
+        kickoff = datetime.fromisoformat(raw)
+        # Naive values are already SAST by source contract.
+        if kickoff.tzinfo is not None:
+            kickoff = to_sast(kickoff)
     except Exception:
         return False
     cutoff = sast_now() - timedelta(days=1)

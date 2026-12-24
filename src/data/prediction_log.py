@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .prediction_engine import fixtures_equivalent
-from .utils import sast_now, to_sast
+from .utils import kickoff_sast, sast_now
 
 logger = logging.getLogger(__name__)
 
@@ -39,15 +39,6 @@ _entries: Optional[Dict[str, Dict[str, Any]]] = None
 # File mtime when _entries was last read/written — lets a second writer's
 # changes be picked up instead of silently clobbered on our next save.
 _entries_mtime: Optional[float] = None
-
-
-def kickoff_sast(raw: Optional[str]) -> Optional[datetime]:
-    """Kickoff as naive SAST — feeds store naive SAST, a few carry offsets."""
-    try:
-        dt = datetime.fromisoformat(raw or "")
-    except (ValueError, TypeError):
-        return None
-    return to_sast(dt) if dt.tzinfo else dt
 
 
 def _legacy_path() -> Path:
@@ -176,25 +167,53 @@ def _save(entries: Dict[str, Dict[str, Any]]) -> None:
 
 
 def _near(entry: Dict[str, Any], m: Dict[str, Any]) -> bool:
-    """Cheap date pre-filter (±1 day) before the costlier fixture match."""
+    """Cheap date pre-filter (±36h) before the costlier fixture match."""
     a, b = kickoff_sast(entry["date"]), kickoff_sast(m.get("date"))
     return bool(a and b and abs((a - b).total_seconds()) <= 36 * 3600)
+
+
+def _fixture_key(m: Dict[str, Any]) -> Optional[str]:
+    """The feed's match_id, or a home|away|date composite for rows without
+    one. None when the row can't be identified either way."""
+    if m.get("match_id"):
+        return str(m["match_id"])
+    home, away, day = m.get("home_team"), m.get("away_team"), (m.get("date") or "")[:10]
+    return f"{home}|{away}|{day}" if home and away and day else None
+
+
+def _same_prediction(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """True when two entries differ at most in when they were predicted."""
+    return {**a, "predicted_at": None} == {**b, "predicted_at": None}
+
+
+def _probs(e: Dict[str, Any], prefix: str = "p") -> Optional[Tuple[float, float, float]]:
+    """An entry's (home, draw, away) probabilities, or None when a legacy
+    or hand-edited entry is missing one."""
+    try:
+        return (
+            float(e[f"{prefix}_home"]),
+            float(e[f"{prefix}_draw"]),
+            float(e[f"{prefix}_away"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def record(league: str, pairs: Iterable[Tuple[Dict[str, Any], Dict[str, Any]]]) -> None:
     """Log (fixture, prediction) pairs for fixtures that haven't kicked off.
     A fixture already logged — under any feed's id — is overwritten, so the
-    log keeps the latest prediction made before kickoff."""
+    log keeps the latest prediction made before kickoff. Re-recording an
+    unchanged prediction is a no-op: no disk write, original predicted_at."""
     now = sast_now()
     with _lock:
         entries = _load()
         changed = False
         for m, pred in pairs:
-            mid = m.get("match_id")
+            fixture_key = _fixture_key(m)
             kickoff = kickoff_sast(m.get("date"))
-            if not mid or m.get("status") != "scheduled" or not kickoff or kickoff <= now:
+            if not fixture_key or m.get("status") != "scheduled" or not kickoff or kickoff <= now:
                 continue
-            key = f"{league}|{mid}"
+            key = f"{league}|{fixture_key}"
             if key not in entries:
                 # The same fixture may be logged from another feed's row.
                 key = next(
@@ -208,7 +227,7 @@ def record(league: str, pairs: Iterable[Tuple[Dict[str, Any], Dict[str, Any]]]) 
             probs = pred.get("outcome_probabilities") or {}
             entry = {
                 "league": league,
-                "match_id": mid,
+                "match_id": m.get("match_id"),
                 "home_team": m.get("home_team"),
                 "away_team": m.get("away_team"),
                 "date": m.get("date"),
@@ -254,6 +273,8 @@ def record(league: str, pairs: Iterable[Tuple[Dict[str, Any], Dict[str, Any]]]) 
                 entry["k_home"] = market_probs.get("home_win")
                 entry["k_draw"] = market_probs.get("draw")
                 entry["k_away"] = market_probs.get("away_win")
+            if key in entries and _same_prediction(entries[key], entry):
+                continue
             entries[key] = entry
             changed = True
         if changed:
@@ -299,13 +320,15 @@ _RESULT_IDX = {"home_win": 0, "draw": 1, "away_win": 2}
 
 
 def _settled_entries(days: int) -> List[Dict[str, Any]]:
-    """Settled log entries whose kickoff fell within the last `days` days."""
+    """Settled log entries whose kickoff fell within the last `days` days.
+    Entries without usable p_* can't be scored and are left out."""
     cutoff = sast_now() - timedelta(days=days)
     with _lock:
         return [
             dict(e)
             for e in _load().values()
             if e.get("result") in _RESULT_IDX
+            and _probs(e) is not None
             and (kickoff_sast(e["date"]) or cutoff) > cutoff
         ]
 
@@ -492,6 +515,7 @@ def history(days: int = 30, league: Optional[str] = None) -> List[Dict[str, Any]
             and (kickoff_sast(e["date"]) or cutoff) > cutoff
         ]
     for e in rows:
-        e["correct"] = _outcome_hit(e) if e.get("result") in _RESULT_IDX else None
+        scorable = e.get("result") in _RESULT_IDX and _probs(e) is not None
+        e["correct"] = _outcome_hit(e) if scorable else None
     rows.sort(key=lambda e: kickoff_sast(e["date"]) or cutoff, reverse=True)
     return rows

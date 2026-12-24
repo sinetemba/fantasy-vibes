@@ -25,7 +25,7 @@ except Exception:
 
 logger = logging.getLogger(__name__)
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 CACHE_DIR = PROJECT_ROOT / "data" / "cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 DEFAULT_TIMEOUT = 20
@@ -195,6 +195,23 @@ def _write_cache(cache_path: Path, data: Any, raw: bool) -> None:
     os.replace(tmp, cache_path)
 
 
+def atomic_write_json(path: Path, data: Any, indent: Optional[int] = None) -> os.stat_result:
+    """Write JSON via a temp file and os.replace, so a crash mid-write
+    leaves the previous file intact. Returns the written file's stat
+    (the rename keeps size and mtime)."""
+    # Per-process temp name — the app and retrain.py can save the same file.
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=indent)
+        stat = tmp.stat()
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return stat
+
+
 def cached_get(
     url: str,
     headers: Optional[Dict[str, str]] = None,
@@ -324,6 +341,16 @@ def to_sast(dt: Optional[datetime], source_tz_name: str = "UTC") -> Optional[dat
         return dt.replace(tzinfo=None) + timedelta(hours=2) if dt.tzinfo is None else dt.astimezone(_SAST).replace(tzinfo=None)
 
 
+def kickoff_sast(raw: Optional[str]) -> Optional[datetime]:
+    """Kickoff as naive SAST — feeds store naive SAST, a few carry offsets.
+    None when the date is missing or unparseable."""
+    try:
+        dt = datetime.fromisoformat(raw or "")
+    except (ValueError, TypeError):
+        return None
+    return to_sast(dt) if dt.tzinfo else dt
+
+
 def compute_table(matches: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Compute a standings table from a match list. Every team appears,
     even with no recorded result; form is last-5, oldest first (the UI
@@ -449,7 +476,7 @@ def is_upcoming(m: Any) -> bool:
     if m.get("status") != "scheduled":
         return False
     try:
-        return datetime.fromisoformat(m["date"]).date() >= sast_now().date()
+        return kickoff_sast(m["date"]).date() >= sast_now().date()
     except Exception:
         return False
 

@@ -23,7 +23,7 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 import src.data.prediction_engine as pe
-from src.data.league_service import LeagueService
+from src.data.league_service import LeagueService, league_codes
 from src.data.utils import compute_table
 
 logger = logging.getLogger(__name__)
@@ -150,8 +150,7 @@ def main():
     args = ap.parse_args()
     logging.basicConfig(level=logging.ERROR)
 
-    probe = LeagueService("PL")
-    codes = args.leagues.split(",") if args.leagues else list(probe._leagues.keys())
+    codes = args.leagues.split(",") if args.leagues else league_codes()
 
     leagues = []
     for code in codes:

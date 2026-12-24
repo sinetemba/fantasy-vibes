@@ -11,6 +11,11 @@ __pycache__/
 .claude/
 .tokensave/
 data/cache/*.json
+data/cache/*.sig
+data/cache/*.txt
+data/cache/*.neg
+data/cache/*.html
+data/cache/*.tmp
 
 # Script output (backtest/tune/retrain runs) — keep out of the repo root,
 # drop them in runs/ instead; root-level patterns cover stray redirects.

@@ -21,7 +21,7 @@ from app.ui import (
 )
 from src.data import LeagueService, prediction_log
 from src.data.league_service import match_importance
-from src.data.utils import sast_now
+from src.data.utils import kickoff_sast, sast_now
 
 GROUP = "international"
 MAX_RENDERED = 150
@@ -31,14 +31,14 @@ logger = logging.getLogger(__name__)
 
 def _parse_date(m: Dict[str, Any]) -> date:
     try:
-        return datetime.fromisoformat(m["date"]).date()
+        return kickoff_sast(m["date"]).date()
     except Exception:
         return datetime.min.date()
 
 
 def _date_label(m: Dict[str, Any]) -> str:
     try:
-        return datetime.fromisoformat(m["date"]).strftime("%a, %d %b %Y")
+        return kickoff_sast(m["date"]).strftime("%a, %d %b %Y")
     except Exception:
         return "TBD"
 
@@ -106,7 +106,7 @@ def render(service: LeagueService):
             1
             for m in filtered
             if _predictable(m)
-            and m.get("match_id") not in st.session_state["intl_predictions"]
+            and fixture_id(m) not in st.session_state["intl_predictions"]
         )
         st.caption(f"{len(filtered)} matches · {pending} awaiting prediction")
     with c_btn:
@@ -265,7 +265,7 @@ def _render_match(m: Dict[str, Any]):
 
     with c_info:
         try:
-            dt = datetime.fromisoformat(m["date"]) if m.get("date") else None
+            dt = kickoff_sast(m.get("date"))
             time = dt.strftime("%H:%M") + " SAST" if dt else "—"
         except Exception:
             time = "—"

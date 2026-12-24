@@ -11,10 +11,11 @@ from app.ui import (
     display_metric_card,
     match_card_html,
     prediction_summary_html,
+    safe_html,
     show_info_message,
 )
 from src.data import LeagueService
-from src.data.utils import is_upcoming, to_sast
+from src.data.utils import is_upcoming, kickoff_sast
 
 
 def _render_favourite_team(service: LeagueService, team: str):
@@ -36,7 +37,10 @@ def _render_favourite_team(service: LeagueService, team: str):
         if form:
             for m in form:
                 date = (m.get("date") or "")[:10]
-                st.caption(f"{date} {m.get('venue', '')} vs {m.get('opponent', '')} {m.get('score', '')} ({m.get('result', '')})")
+                st.caption(safe_html(
+                    f"{date} {m.get('venue', '')} vs {m.get('opponent', '')} "
+                    f"{m.get('score', '')} ({m.get('result', '')})"
+                ))
         else:
             st.caption("No recent form data.")
 
@@ -50,11 +54,7 @@ def _render_favourite_team(service: LeagueService, team: str):
         next_match = upcoming[0]
         st.markdown("**Next match**")
         try:
-            dt = datetime.fromisoformat(next_match.get("date")) if next_match.get("date") else None
-            # Tz-aware feed timestamps convert to SAST — naive values are
-            # already SAST by source contract.
-            if dt is not None and dt.tzinfo is not None:
-                dt = to_sast(dt)
+            dt = kickoff_sast(next_match.get("date"))
             kickoff = dt.strftime("%a, %d %b %Y %H:%M") if dt else ""
         except Exception:
             kickoff = ""
@@ -173,7 +173,7 @@ def render(service: LeagueService):
         st.markdown("### 📅 Next Fixture")
         next_match = min(upcoming, key=lambda m: m.get("date") or "")
         try:
-            dt = datetime.fromisoformat(next_match.get("date")) if next_match.get("date") else None
+            dt = kickoff_sast(next_match.get("date"))
             fixture_time = dt.strftime("%a, %d %b %Y %H:%M") if dt else ""
         except Exception:
             fixture_time = ""
