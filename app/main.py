@@ -331,6 +331,12 @@ def render_page():
 
 
 def main():
+    # Cache hygiene lives at app startup — pruning at utils import time
+    # made every module import and test run pay a disk scan.
+    from src.data.utils import prune_cache
+
+    prune_cache()
+
     # init first so the persisted theme is loaded before apply_theme picks
     # the stylesheet.
     init_session_state()

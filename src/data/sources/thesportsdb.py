@@ -5,7 +5,7 @@ import os
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
-from ..utils import TTL_CURRENT, TTL_HISTORICAL, TTL_LIVE, cached_get, to_sast
+from ..utils import TTL_CURRENT, TTL_HISTORICAL, TTL_LIVE, cached_get, sast_now, to_sast
 from .base import DataSource
 
 logger = logging.getLogger(__name__)
@@ -150,12 +150,13 @@ class TheSportsDBSource(DataSource):
         self, target_date: Optional[date] = None
     ) -> List[Dict[str, Any]]:
         """Return all soccer matches for a specific date via TheSportsDB eventsday."""
-        target = target_date or date.today()
+        today = sast_now().date()
+        target = target_date or today
         date_str = target.strftime("%Y-%m-%d")
         url = f"{self._base_url()}/eventsday.php?d={date_str}&s=Soccer"
         data = cached_get(
             url,
-            ttl_seconds=TTL_LIVE if target == date.today() else TTL_HISTORICAL,
+            ttl_seconds=TTL_LIVE if target == today else TTL_HISTORICAL,
         )
         if not data:
             return []

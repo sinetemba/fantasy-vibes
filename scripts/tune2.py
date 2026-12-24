@@ -72,6 +72,9 @@ def main():
         for k, v in cfg.items():
             setattr(pe, k, v)
         s = evaluate(leagues)
+        if s is None:
+            print(f"{name:20s} no leagues produced enough test rows", flush=True)
+            continue
         print(f"{name:20s} ll={s['ll']:.4f} brier={s['brier']:.4f} "
               f"hit={s['hit']*100:.1f}% pdraw={s['p_draw']:.3f} (actual {s['a_draw']:.3f})",
               flush=True)

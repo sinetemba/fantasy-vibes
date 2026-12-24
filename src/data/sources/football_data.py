@@ -29,11 +29,7 @@ STATUS_MAP = {
 
 
 def _load_api_key() -> Optional[str]:
-    key = os.getenv("FOOTBALL_DATA_API_KEY")
-    if not key and "__football_data_api_key" in os.environ:
-        # defensive guard in case dotenv loads with a different shape
-        pass
-    return key or None
+    return os.getenv("FOOTBALL_DATA_API_KEY") or None
 
 
 def _headers() -> Dict[str, str]:

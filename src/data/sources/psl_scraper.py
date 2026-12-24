@@ -10,8 +10,7 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
-from ..prediction_engine import _norm_key
-from ..utils import CACHE_DIR, cache_ttl, compute_table, to_sast
+from ..utils import CACHE_DIR, _norm_key, cache_ttl, compute_table, to_sast
 from .base import DataSource
 
 logger = logging.getLogger(__name__)

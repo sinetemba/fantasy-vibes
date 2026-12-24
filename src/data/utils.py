@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import requests
+import unicodedata
 
 try:
     from zoneinfo import ZoneInfo
@@ -174,9 +175,6 @@ def _retry_delay(response: Optional[requests.Response], attempt: int) -> float:
     return floor
 
 
-prune_cache()
-
-
 def _is_cache_valid(cache_path: Path, ttl_seconds: int) -> bool:
     if not cache_path.exists():
         return False
@@ -329,11 +327,12 @@ def to_sast(dt: Optional[datetime], source_tz_name: str = "UTC") -> Optional[dat
 def compute_table(matches: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Compute a standings table from a match list. Every team appears,
     even with no recorded result; form is last-5, oldest first (the UI
-    expects rightmost = latest)."""
+    expects rightmost = latest). Input is sorted by date internally so
+    form means "last 5" regardless of the caller's ordering."""
     table: Dict[str, Dict[str, Any]] = {}
     all_teams = set()
 
-    for m in matches:
+    for m in sorted(matches, key=lambda x: x.get("date") or ""):
         home = m.get("home_team")
         away = m.get("away_team")
         if not home or not away:
@@ -403,6 +402,47 @@ def _empty_row(team: str) -> Dict[str, Any]:
     }
 
 
+# Tokens that carry no identity when comparing club names across sources,
+# e.g. "Arsenal FC" vs "Arsenal" or "Real Madrid CF" vs "Real Madrid".
+TEAM_STOP_TOKENS = {
+    "fc", "afc", "cf", "sc", "ac", "as", "ssc", "fk", "sk", "bk", "if",
+    "bv", "sv", "cd", "ud", "rc", "rcd", "ogc", "tsg", "vfl", "vfb", "fsv",
+    "club", "the", "de",
+}
+
+
+# Letters NFKD won't decompose — transliterated first so feeds spelling
+# "Bodø/Glimt" vs "Bodo/Glimt" or "Fenerbahçe" vs "Fenerbahce" still
+# produce the same key.
+_TEAM_TRANSLIT = str.maketrans(
+    {
+        "ø": "o", "æ": "ae", "œ": "oe", "ð": "d", "þ": "th",
+        "ł": "l", "ß": "ss", "đ": "d", "ı": "i", "ħ": "h",
+        "Ø": "O", "Æ": "AE", "Œ": "OE", "Ð": "D", "Þ": "TH",
+        "Ł": "L", "Đ": "D", "Ħ": "H", "İ": "I",
+    }
+)
+
+
+# Single-token spellings that differ across feeds, normalised to the
+# longer form: "St Etienne" vs "Saint-Étienne", "Newcastle Utd" vs
+# "Newcastle United".
+_TEAM_TOKEN_SUBS = {
+    "st": "saint",
+    "utd": "united",
+}
+
+
+def _norm_key(name: str) -> str:
+    """Normalise a team name for cross-source / cross-competition matching."""
+    decomposed = unicodedata.normalize("NFKD", name.translate(_TEAM_TRANSLIT))
+    ascii_name = "".join(c for c in decomposed if not unicodedata.combining(c))
+    tokens = re.sub(r"[^a-z0-9 ]", " ", ascii_name.lower()).split()
+    tokens = [t for t in tokens if t not in TEAM_STOP_TOKENS and not t.isdigit()]
+    tokens = [_TEAM_TOKEN_SUBS.get(t, t) for t in tokens]
+    return " ".join(tokens) or name.lower().strip()
+
+
 def is_upcoming(m: Any) -> bool:
     """True for scheduled matches dated today or later (SAST). Past-dated
     'scheduled' rows are stale feed entries with no recorded score."""
@@ -432,7 +472,13 @@ def apply_postponements(
         return matches
     for m in matches:
         day = (m.get("date") or "")[:10]
-        if day not in rules or m.get("status") in ("full_time", "live", "half_time"):
+        if day not in rules or m.get("status") in (
+            "full_time",
+            "live",
+            "half_time",
+            "postponed",
+            "cancelled",
+        ):
             continue
         m["status"] = "postponed"
         m["postponed_reason"] = rules[day]

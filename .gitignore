@@ -12,7 +12,9 @@ __pycache__/
 .tokensave/
 data/cache/*.json
 
-# Script output redirected to the repo root (backtest/tune/retrain runs)
+# Script output (backtest/tune/retrain runs) — keep out of the repo root,
+# drop them in runs/ instead; root-level patterns cover stray redirects.
+/runs/
 /bt_*.txt
 /retrain_*.txt
 /tune_*.txt

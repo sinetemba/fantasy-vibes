@@ -6,6 +6,7 @@ Usage:
 
 import argparse
 import sys
+from datetime import date, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -30,11 +31,18 @@ def _log(msg):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--date", type=str, required=True)
+    ap.add_argument("--date", type=date.fromisoformat, required=True,
+                    help="YYYY-MM-DD")
     ap.add_argument("--leagues", type=str, default="")
     args = ap.parse_args()
 
     bust_live_cache(3 * 3600)
+
+    def _match_day(m):
+        try:
+            return datetime.fromisoformat(m["date"]).date()
+        except Exception:
+            return None
 
     probe = LeagueService("PL")
     codes = args.leagues.split(",") if args.leagues else list(probe._leagues.keys())
@@ -45,7 +53,7 @@ def main():
         except Exception as exc:
             _log(f"{code:8s} FAILED to load: {exc}")
             continue
-        day = [m for m in svc.get_matches() if (m.get("date") or "")[:10] == args.date]
+        day = [m for m in svc.get_matches() if _match_day(m) == args.date]
         if not day:
             continue
         _log(f"\n== {code} {svc.get_current_name()} ==")

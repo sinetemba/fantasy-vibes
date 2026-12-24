@@ -15,7 +15,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Set
 
 from .prediction_engine import (
     PredictionEngine,
-    _norm_key,
     _rounded_probs,
     _TEAM_KEY_ALIASES,
     fixtures_equivalent,
@@ -24,6 +23,7 @@ from .prediction_engine import (
 )
 from . import odds, prediction_log
 from .utils import (
+    _norm_key,
     apply_postponements,
     compute_table,
     is_upcoming,
@@ -1038,6 +1038,12 @@ class LeagueService:
         if not self._current_league or self._current_league.get("group") == "international":
             return {}
         values = _load_team_values()
+        # Drop non-numeric/non-positive rows — one bad entry would otherwise
+        # make math.log blow up and quietly abort the whole retrain.
+        values = {
+            k: v for k, v in values.items()
+            if isinstance(v, (int, float)) and v > 0
+        }
         if not values:
             return {}
         ref = math.exp(sum(math.log(v) for v in values.values()) / len(values))

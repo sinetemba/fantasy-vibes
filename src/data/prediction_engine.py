@@ -3,13 +3,14 @@
 import logging
 import math
 import re
-import unicodedata
 from collections import Counter
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
+
+from .utils import _norm_key
 
 logger = logging.getLogger(__name__)
 
@@ -101,47 +102,6 @@ POSITION_WEIGHT = 0.24
 PPG_WEIGHT = 0.20
 CONTEXT_FACTOR_MIN = 0.85
 CONTEXT_FACTOR_MAX = 1.20
-
-# Tokens that carry no identity when comparing club names across sources,
-# e.g. "Arsenal FC" vs "Arsenal" or "Real Madrid CF" vs "Real Madrid".
-TEAM_STOP_TOKENS = {
-    "fc", "afc", "cf", "sc", "ac", "as", "ssc", "fk", "sk", "bk", "if",
-    "bv", "sv", "cd", "ud", "rc", "rcd", "ogc", "tsg", "vfl", "vfb", "fsv",
-    "club", "the", "de",
-}
-
-
-# Letters NFKD won't decompose — transliterated first so feeds spelling
-# "Bodø/Glimt" vs "Bodo/Glimt" or "Fenerbahçe" vs "Fenerbahce" still
-# produce the same key.
-_TEAM_TRANSLIT = str.maketrans(
-    {
-        "ø": "o", "æ": "ae", "œ": "oe", "ð": "d", "þ": "th",
-        "ł": "l", "ß": "ss", "đ": "d", "ı": "i", "ħ": "h",
-        "Ø": "O", "Æ": "AE", "Œ": "OE", "Ð": "D", "Þ": "TH",
-        "Ł": "L", "Đ": "D", "Ħ": "H", "İ": "I",
-    }
-)
-
-
-# Single-token spellings that differ across feeds, normalised to the
-# longer form: "St Etienne" vs "Saint-Étienne", "Newcastle Utd" vs
-# "Newcastle United".
-_TEAM_TOKEN_SUBS = {
-    "st": "saint",
-    "utd": "united",
-}
-
-
-def _norm_key(name: str) -> str:
-    """Normalise a team name for cross-source / cross-competition matching."""
-    decomposed = unicodedata.normalize("NFKD", name.translate(_TEAM_TRANSLIT))
-    ascii_name = "".join(c for c in decomposed if not unicodedata.combining(c))
-    tokens = re.sub(r"[^a-z0-9 ]", " ", ascii_name.lower()).split()
-    tokens = [t for t in tokens if t not in TEAM_STOP_TOKENS and not t.isdigit()]
-    tokens = [_TEAM_TOKEN_SUBS.get(t, t) for t in tokens]
-    return " ".join(tokens) or name.lower().strip()
-
 
 # Whole-name aliases for recurring cross-source spellings that token
 # matching cannot bridge, e.g. "Man Utd" vs "Manchester United".
@@ -429,7 +389,6 @@ class PredictionEngine:
 
         self.league_avg_home: float = 1.4
         self.league_avg_away: float = 1.1
-        self.home_advantage: float = 1.15
         self.draw_rate: float = 0.25
 
         self.home_attack: Dict[str, float] = {}
@@ -577,7 +536,6 @@ class PredictionEngine:
         self.league_avg_home, self.league_avg_away = self.comp_avg.get(
             str(pc), (global_home, global_away)
         )
-        self.home_advantage = max(1.05, min(1.4, self.league_avg_home / self.league_avg_away))
 
         # Draw rate learned per competition — low-scoring leagues draw
         # more — shrunk toward the pooled rate for thin samples, with a
@@ -1187,7 +1145,9 @@ class PredictionEngine:
             "last_trained": self.last_trained,
             "league_avg_home": self.league_avg_home,
             "league_avg_away": self.league_avg_away,
-            "home_advantage": self.home_advantage,
+            "home_advantage": self.league_avg_home / self.league_avg_away
+            if self.league_avg_away
+            else 1.15,  # legacy key — kept so older readers don't break
             "draw_rate": self.draw_rate,
             "home_attack": self.home_attack,
             "home_defense": self.home_defense,
@@ -1217,7 +1177,6 @@ class PredictionEngine:
         engine.last_trained = data.get("last_trained")
         engine.league_avg_home = data.get("league_avg_home", 1.4)
         engine.league_avg_away = data.get("league_avg_away", 1.1)
-        engine.home_advantage = data.get("home_advantage", 1.15)
         engine.draw_rate = data.get("draw_rate", 0.25)
         engine.home_attack = data.get("home_attack", {})
         engine.home_defense = data.get("home_defense", {})
