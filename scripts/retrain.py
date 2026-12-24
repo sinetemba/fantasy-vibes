@@ -9,7 +9,6 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import sys
 from datetime import datetime
@@ -21,8 +20,8 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-from src.data.league_service import LeagueService, MODEL_CACHE_DIR
-from src.data.utils import bust_live_cache
+from src.data.league_service import LeagueService, MODEL_CACHE_DIR, league_codes
+from src.data.utils import atomic_write_json, bust_live_cache
 
 
 def _log(msg):
@@ -45,13 +44,12 @@ def main():
     # freshest available rather than up-to-30-minute-old cached results.
     bust_live_cache(3 * 3600)
 
-    probe = LeagueService("PL")
-    codes = args.leagues.split(",") if args.leagues else list(probe._leagues.keys())
+    codes = args.leagues.split(",") if args.leagues else league_codes()
 
     report = {"retrained_at": datetime.now().isoformat(), "leagues": []}
     for code in codes:
         try:
-            svc = probe if code == "PL" else LeagueService(code)
+            svc = LeagueService(code)
             status = svc.train()
         except Exception as exc:
             _log(f"{code:8s} FAILED: {exc}")
@@ -83,8 +81,7 @@ def main():
         )
 
     out = MODEL_CACHE_DIR / "last_retrain_report.json"
-    with open(out, "w", encoding="utf-8") as f:
-        json.dump(report, f, indent=2)
+    atomic_write_json(out, report, indent=2)
     _log(f"\nreport -> {out}")
 
 

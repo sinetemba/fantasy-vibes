@@ -17,14 +17,17 @@ import math
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import date, datetime, timedelta
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .prediction_engine import teams_equivalent
-from .utils import cached_get
+from .utils import cached_get, sast_now
 from . import prediction_log
 
 logger = logging.getLogger(__name__)
+
+# Identifies this feed's URLs, e.g. in utils.stale_served_since().
+HOST = "www.football-data.co.uk"
 
 # football-data.co.uk division codes for the app's club leagues.
 LEAGUE_DIV = {
@@ -131,33 +134,38 @@ _rows_memo: Dict[Tuple[str, str], Tuple[float, List[Dict[str, Any]]]] = {}
 _rows_memo_lock = threading.Lock()
 
 
-def _rows(league_code: str, season: str) -> List[Dict[str, Any]]:
-    key = (league_code, season)
-    hit = _rows_memo.get(key)
-    if hit and (time.time() - hit[0]) < _ROWS_MEMO_TTL:
+def _memoised(
+    key: Tuple[str, str], ttl: float, load: Callable[[], List[Dict[str, Any]]]
+) -> List[Dict[str, Any]]:
+    with _rows_memo_lock:
+        hit = _rows_memo.get(key)
+    if hit and (time.time() - hit[0]) < ttl:
         return hit[1]
-    rows = odds_rows(league_code, season)
+    # Loaded outside the lock — a slow fetch mustn't block other leagues.
+    rows = load()
     with _rows_memo_lock:
         _rows_memo[key] = (time.time(), rows)
     return rows
+
+
+def _rows(league_code: str, season: str) -> List[Dict[str, Any]]:
+    return _memoised(
+        (league_code, season), _ROWS_MEMO_TTL, lambda: odds_rows(league_code, season)
+    )
 
 
 def _fixture_rows(league_code: str) -> List[Dict[str, Any]]:
     """Upcoming fixtures with odds for this league from fixtures.csv —
     the only fd.co.uk file carrying unplayed matches."""
-    key = (league_code, "__fixtures__")
-    hit = _rows_memo.get(key)
-    if hit and (time.time() - hit[0]) < FIXTURES_TTL:
-        return hit[1]
-    rows = []
     div = LEAGUE_DIV.get(league_code)
-    if div:
+    if not div:
+        return []
+
+    def _load() -> List[Dict[str, Any]]:
         text = cached_get(_FIXTURES_URL, ttl_seconds=FIXTURES_TTL, raw=True)
-        if text:
-            rows = _parse_rows(text, div)
-    with _rows_memo_lock:
-        _rows_memo[key] = (time.time(), rows)
-    return rows
+        return _parse_rows(text, div) if text else []
+
+    return _memoised((league_code, "__fixtures__"), FIXTURES_TTL, _load)
 
 
 def _fixture_day(when: Any) -> Optional[date]:
@@ -182,18 +190,39 @@ def _match_probs(
     return None
 
 
+def upcoming_rows(
+    league_code: str, matches: Iterable[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Every odds row that could price this league's upcoming fixtures:
+    fixtures.csv, then the season CSVs those fixtures fall in. Fetches, so
+    call it from a data refresh and pass the result to `market_probs`."""
+    if league_code not in LEAGUE_DIV:
+        return []
+    earliest = sast_now().date() - timedelta(days=1)
+    days = [_fixture_day(m.get("date")) for m in matches if m.get("status") == "scheduled"]
+    seasons = {_season_code(d) for d in days if d and d >= earliest}
+    rows = list(_fixture_rows(league_code))
+    for season in sorted(seasons):
+        rows.extend(_rows(league_code, season))
+    return rows
+
+
 def market_probs(
-    league_code: str, home: str, away: str, when: Any
+    league_code: str, home: str, away: str, when: Any,
+    rows: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Tuple[float, float, float]]:
     """Implied pre-match probabilities (home, draw, away) for a fixture,
     or None when the league isn't odds-covered, the date is missing, or
     no feed has priced the fixture. Upcoming fixtures come from
-    fixtures.csv; the season CSV is the fallback."""
+    fixtures.csv; the season CSV is the fallback. With `rows` (from
+    `upcoming_rows`) only those are searched and nothing is fetched."""
     if league_code not in LEAGUE_DIV:
         return None
     day = _fixture_day(when)
     if day is None:
         return None
+    if rows is not None:
+        return _match_probs(home, away, day, rows)
     probs = _match_probs(home, away, day, _fixture_rows(league_code))
     if probs:
         return probs
@@ -241,12 +270,10 @@ def benchmark(days: int = 30) -> Dict[str, Any]:
         )
         if market is None:
             continue
-        disp = (float(e["p_home"]), float(e["p_draw"]), float(e["p_away"]))
-        model = (
-            float(e.get("m_home", e["p_home"])),
-            float(e.get("m_draw", e["p_draw"])),
-            float(e.get("m_away", e["p_away"])),
-        )
+        # _settled_entries only returns entries with usable p_*.
+        disp = prediction_log._probs(e)
+        pre_blend = prediction_log._probs(e, "m")
+        model = pre_blend or disp
         idx = prediction_log._RESULT_IDX[e["result"]]
         n += 1
         model_ll += -math.log(max(model[idx], 1e-9))
@@ -259,7 +286,7 @@ def benchmark(days: int = 30) -> Dict[str, Any]:
             else:
                 market_brier += brier
                 market_hit += probs.index(max(probs)) == idx
-        if e.get("m_home") is not None:
+        if pre_blend is not None:
             blend_n += 1
             for probs, acc in ((disp, "blend"), (model, "base")):
                 ll = -math.log(max(probs[idx], 1e-9))

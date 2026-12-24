@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-from src.data.league_service import LeagueService
+from src.data.league_service import LeagueService, league_codes
 from src.data.utils import bust_live_cache
 
 
@@ -44,12 +44,11 @@ def main():
         except Exception:
             return None
 
-    probe = LeagueService("PL")
-    codes = args.leagues.split(",") if args.leagues else list(probe._leagues.keys())
+    codes = args.leagues.split(",") if args.leagues else league_codes()
 
     for code in codes:
         try:
-            svc = probe if code == "PL" else LeagueService(code)
+            svc = LeagueService(code)
         except Exception as exc:
             _log(f"{code:8s} FAILED to load: {exc}")
             continue

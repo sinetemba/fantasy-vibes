@@ -57,7 +57,7 @@ def _render_form(service: LeagueService):
                 <span style="font-weight:700; color:{color};">{safe_html(f.get('result', ''))}</span>
                 <span style="color:var(--fv-text);">{safe_html(f.get('venue', ''))} · {safe_html(f.get('opponent', ''))}</span>
                 <span style="color:var(--fv-muted);">{safe_html(f.get('score', ''))}</span>
-                <span style="color:var(--fv-muted); font-size:0.75rem;">{(f.get('date') or '')[:10]}</span>
+                <span style="color:var(--fv-muted); font-size:0.75rem;">{safe_html((f.get('date') or '')[:10])}</span>
             </div>
             """,
             unsafe_allow_html=True,
@@ -94,8 +94,10 @@ def _render_h2h(service: LeagueService):
         st.markdown("#### Recent meetings")
         for m in list(reversed(matches))[:5]:
             st.markdown(
-                f"{m.get('home_team', '?')} {m.get('home_score', '?')}-{m.get('away_score', '?')} "
-                f"{m.get('away_team', '?')} · {(m.get('date') or '')[:10]}"
+                safe_html(
+                    f"{m.get('home_team', '?')} {m.get('home_score', '?')}-{m.get('away_score', '?')} "
+                    f"{m.get('away_team', '?')} · {(m.get('date') or '')[:10]}"
+                )
             )
 
 

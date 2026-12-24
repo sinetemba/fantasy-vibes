@@ -23,14 +23,14 @@ from app.ui import (
     show_warning_message,
 )
 from src.data import LeagueService, prediction_log
-from src.data.utils import is_upcoming, sast_now
+from src.data.utils import is_upcoming, kickoff_sast, sast_now
 
 logger = logging.getLogger(__name__)
 
 
 def _parse_date(m: Dict[str, Any]) -> date:
     try:
-        return datetime.fromisoformat(m["date"]).date()
+        return kickoff_sast(m["date"]).date()
     except Exception:
         return datetime.min.date()
 
@@ -85,7 +85,7 @@ def render(service: LeagueService):
 
 def _date_label(m: Dict[str, Any]) -> str:
     try:
-        return datetime.fromisoformat(m["date"]).strftime("%a, %d %b %Y")
+        return kickoff_sast(m["date"]).strftime("%a, %d %b %Y")
     except Exception:
         return "TBD"
 
@@ -237,7 +237,7 @@ def _render_fixture(service: LeagueService, m: Dict[str, Any]):
 
     with c_info:
         try:
-            dt = datetime.fromisoformat(m["date"]) if m.get("date") else None
+            dt = kickoff_sast(m.get("date"))
             time = dt.strftime("%H:%M") + " SAST" if dt else "—"
         except Exception:
             time = "—"

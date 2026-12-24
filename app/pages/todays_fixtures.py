@@ -3,7 +3,7 @@
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from datetime import date
 from itertools import groupby
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -14,11 +14,12 @@ from app.ui import (
     apply_theme,
     display_disclaimer,
     display_header,
+    fixture_id,
     get_league_service,
     match_card_html,
 )
 from src.data import LeagueService, prediction_log
-from src.data.league_service import dedupe_matches, match_importance
+from src.data.league_service import dedupe_matches, default_league_code, match_importance
 from src.data.sources.bbc import BBCSource
 from src.data.sources.composite import CompositeDataSource
 from src.data.sources.fixture_download import FixtureDownloadSource
@@ -26,7 +27,7 @@ from src.data.sources.football_data import FootballDataSource
 from src.data.sources.openfootball import OpenfootballSource
 from src.data.sources.psl_scraper import PSLScraperSource
 from src.data.sources.thesportsdb import TheSportsDBSource
-from src.data.utils import apply_postponements, bust_live_cache, sast_now
+from src.data.utils import apply_postponements, bust_live_cache, kickoff_sast, sast_now
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ STATUS_LABELS = {"live": "🔴 Live", "played": "✅ Completed", "scheduled": "�
 
 def _match_date(m: Dict[str, Any]) -> date:
     try:
-        return datetime.fromisoformat(m["date"]).date()
+        return kickoff_sast(m["date"]).date()
     except Exception:
         return date.min
 
@@ -243,7 +244,7 @@ def _predict_all_matches(matches: List[Dict[str, Any]]) -> Dict[str, Any]:
         try:
             svc = _league_service_for(code)
             pred = svc.predict_fixture(m, log=False)
-            predictions[m["match_id"]] = pred
+            predictions[fixture_id(m)] = pred
             by_code.setdefault(code, []).append((m, pred))
         except ValueError as exc:
             if "Unknown league code" not in str(exc):
@@ -252,12 +253,12 @@ def _predict_all_matches(matches: List[Dict[str, Any]]) -> Dict[str, Any]:
             # Unconfigured TheSportsDB league: use a fallback model so every fixture gets a prediction.
             if fallback_svc is None:
                 try:
-                    fallback_svc = _league_service_for("PL")
+                    fallback_svc = _league_service_for(default_league_code())
                 except Exception as inner:
                     logger.warning(f"Could not create fallback prediction service: {inner}")
                     continue
             pred = fallback_svc.predict(m["home_team"], m["away_team"])
-            predictions[m["match_id"]] = pred
+            predictions[fixture_id(m)] = pred
         except Exception as exc:
             logger.warning(f"Prediction failed for {m.get('match_id')}: {exc}")
     # One log write per league instead of one per fixture.
@@ -412,7 +413,7 @@ def _render_match(m: Dict[str, Any], predictions: Optional[Dict[str, Any]] = Non
     time = ""
     if m.get("date"):
         try:
-            dt = datetime.fromisoformat(m["date"])
+            dt = kickoff_sast(m["date"])
             time = dt.strftime("%H:%M")
         except Exception:
             pass
@@ -423,7 +424,7 @@ def _render_match(m: Dict[str, Any], predictions: Optional[Dict[str, Any]] = Non
     elif m.get("status") == "live":
         minutes = minutes or "LIVE"
 
-    pred = predictions.get(m.get("match_id")) if predictions else None
+    pred = predictions.get(fixture_id(m)) if predictions else None
     st.markdown(
         match_card_html(
             m["home_team"],

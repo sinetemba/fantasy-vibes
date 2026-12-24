@@ -25,8 +25,10 @@ from . import odds, prediction_log
 from .utils import (
     _norm_key,
     apply_postponements,
+    atomic_write_json,
     compute_table,
     is_upcoming,
+    kickoff_sast,
     sast_now,
     stale_served_since,
 )
@@ -137,6 +139,21 @@ def _leagues_registry() -> Dict[str, Any]:
     return _leagues_registry_cache
 
 
+def league_codes() -> List[str]:
+    """Every configured league code, without loading any league's data."""
+    codes = list(_leagues_registry())
+    if not codes:
+        raise ValueError(f"No leagues configured in {LEAGUES_PATH}")
+    return codes
+
+
+def default_league_code() -> str:
+    """The league flagged "default" in the registry, else the first one."""
+    codes = league_codes()
+    registry = _leagues_registry()
+    return next((c for c in codes if registry[c].get("default")), codes[0])
+
+
 def match_importance(m: Dict[str, Any]) -> float:
     """Marquee score for a fixture: combined national-team rating plus a
     competition bonus. Returns 0 for unrated domestic club games."""
@@ -193,6 +210,52 @@ def dedupe_matches(
         (by_day.setdefault(day, []) if day else undated).append(len(unique))
         unique.append(m)
     return unique
+
+
+def _newly_finished(
+    previous: List[Dict[str, Any]], current: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Results in `current` that weren't finished in `previous`. Compared as
+    fixtures, not just by match_id: some rows have none, and ids change
+    when the cascade falls through to another feed — treating those as new
+    would add a whole season to the table a second time."""
+    if not previous:
+        return []  # no baseline, so nothing can be called new
+    finished = [m for m in previous if m.get("status") == "full_time"]
+    ids = {m["match_id"] for m in finished if m.get("match_id")}
+    by_day: Dict[Optional[date], List[Dict[str, Any]]] = {}
+    for m in finished:
+        by_day.setdefault(_match_day(m), []).append(m)
+
+    def _seen(m: Dict[str, Any]) -> bool:
+        if m.get("match_id") in ids:
+            return True
+        day = _match_day(m)
+        days = [day + timedelta(days=d) for d in (-1, 0, 1)] if day else [None]
+        return any(
+            fixtures_equivalent(m, old) for d in days for old in by_day.get(d, [])
+        )
+
+    return [m for m in current if m.get("status") == "full_time" and not _seen(m)]
+
+
+def _match_day(m: Dict[str, Any]) -> Optional[date]:
+    kickoff = kickoff_sast(m.get("date"))
+    return kickoff.date() if kickoff else None
+
+
+def _append_form(form: Optional[str], result: str) -> str:
+    """Add a W/D/L to a last-5 form string (oldest first), keeping the
+    feed's style: football-data.org sends "W,D,L", others "WDL"."""
+    form = form or ""
+    letters = [c for c in form if c in "WDL"] + [result]
+    return ("," if "," in form else "").join(letters[-5:])
+
+
+def _matches_served_stale(since: float) -> bool:
+    """True when a feed was served from expired cache since `since`. Odds
+    don't count: they're optional and say nothing about match freshness."""
+    return any(odds.HOST not in url for url in stale_served_since(since))
 
 
 def _fixture_end_date(matches: List[Dict[str, Any]]) -> Optional[str]:
@@ -280,7 +343,7 @@ def _results_signature(
 class LeagueService:
     """Loads fixtures, tables and provides match predictions for a league."""
 
-    def __init__(self, league_code: str = "PL"):
+    def __init__(self, league_code: Optional[str] = None):
         self._leagues = self._load_leagues()
         self._match_sources = [
             FixtureDownloadSource(),
@@ -321,6 +384,9 @@ class LeagueService:
         # the feed is current.
         self.data_ends_on: Optional[str] = None
         self._standings_source_name = None
+        # Bookmaker odds for upcoming fixtures, loaded by _refresh so that
+        # predict() never waits on the network.
+        self._odds_rows: List[Dict[str, Any]] = []
         self._engine = PredictionEngine()
         # Signature of the results the current engine was trained on.
         self._engine_signature: Optional[str] = None
@@ -332,7 +398,7 @@ class LeagueService:
         # and build new state in locals before swapping it in, so readers
         # take no lock and never see a half-updated service.
         self._lock = threading.RLock()
-        self.set_league(league_code)
+        self.set_league(league_code or default_league_code())
 
     def _load_leagues(self) -> Dict[str, Dict[str, Any]]:
         try:
@@ -359,15 +425,17 @@ class LeagueService:
             # Matches and standings use disjoint provider lists, so they
             # fetch in parallel. Historical pulls depend on which source won
             # the match cascade, so they start once matches land and overlap
-            # the standings fetch.
+            # the standings fetch, as do the odds for upcoming fixtures.
             with ThreadPoolExecutor(max_workers=3) as pool:
                 matches_fut = pool.submit(self._source.get_matches_with_source, league)
                 standings_fut = pool.submit(self._source.get_standings_with_source, league)
                 matches, match_source = matches_fut.result()
                 _memo_put(self._current_code, matches)
                 hist_fut = pool.submit(self._fetch_historical, match_source)
+                odds_fut = pool.submit(self._fetch_odds, matches)
                 standings, standings_source = standings_fut.result()
                 historical = hist_fut.result()
+                odds_rows = odds_fut.result()
 
             if league.get("senior_only"):
                 matches = _senior_teams_only(matches)
@@ -415,6 +483,7 @@ class LeagueService:
             self._related = related
             self._match_source_name = match_source
             self._standings_source_name = standings_source
+            self._odds_rows = odds_rows
             self._engine = engine
             self._engine_signature = sig
             self._team_contexts = contexts
@@ -425,8 +494,16 @@ class LeagueService:
             self._form_index = None
             self._group_match_cache.clear()
             self.last_refreshed = time.time()
-            self.data_stale = bool(stale_served_since(fetch_started))
+            self.data_stale = _matches_served_stale(fetch_started)
             self.data_ends_on = _fixture_end_date(matches)
+
+    def _fetch_odds(self, matches: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Odds rows for upcoming fixtures. Optional — never fails a refresh."""
+        try:
+            return odds.upcoming_rows(self._current_code, matches)
+        except Exception as exc:
+            logger.warning(f"Odds prefetch failed for {self._current_code}: {exc}")
+            return []
 
     def _fetch_historical(self, match_source: Optional[str]) -> List[Dict[str, Any]]:
         """Pull configured historical/archived seasons as extra training data."""
@@ -616,20 +693,10 @@ class LeagueService:
             matches = apply_postponements(matches, self._current_league)
             for m in matches:
                 m.setdefault("competition", self._current_code)
-            prev_ft = {
-                m.get("match_id") for m in self.matches if m.get("status") == "full_time"
-            }
             # If games just finished, the model's inputs changed — refit so
             # the very next prediction reflects the latest results. The
-            # signature diff also catches results arriving on rows without
-            # match_ids (some feeds emit none).
-            new_results = [
-                m
-                for m in matches
-                if m.get("status") == "full_time"
-                and m.get("match_id")
-                and m.get("match_id") not in prev_ft
-            ]
+            # signature diff also catches corrected scores.
+            new_results = _newly_finished(self.matches, matches)
             new_sig = _results_signature(
                 matches, self._historical_matches, self._related
             )
@@ -663,7 +730,7 @@ class LeagueService:
             self._form_index = None
             self._group_match_cache.clear()
             self.last_refreshed = time.time()
-            self.data_stale = bool(stale_served_since(fetch_started))
+            self.data_stale = _matches_served_stale(fetch_started)
             self.data_ends_on = _fixture_end_date(matches)
 
     def _apply_results_to_standings(
@@ -676,6 +743,8 @@ class LeagueService:
         if not standings:
             return standings
         standings = [dict(r) for r in standings]
+        # Oldest first, so each result appended to a form string is the latest.
+        results = sorted(results, key=lambda m: m.get("date") or "")
         by_team = {_norm_key(r.get("team", "")): r for r in standings}
         touched = False
         for m in results:
@@ -694,6 +763,12 @@ class LeagueService:
                 row["goals_against"] = (row.get("goals_against") or 0) + ga
                 row["goal_difference"] = (row.get("goal_difference") or 0) + gf - ga
                 row["points"] = (row.get("points") or 0) + pts
+                # No form from the feed mid-season stays blank: one letter
+                # would pass for the team's whole last five.
+                if row.get("form") or row["played"] == 1:
+                    row["form"] = _append_form(
+                        row.get("form"), "W" if gf > ga else ("D" if gf == ga else "L")
+                    )
             touched = True
         if touched:
             standings.sort(
@@ -980,11 +1055,25 @@ class LeagueService:
     def _model_path(self) -> Path:
         return MODEL_CACHE_DIR / f"{self._current_code}_model.json"
 
+    def _signature_path(self) -> Path:
+        return self._model_path().with_suffix(".sig")
+
     def _model_is_fresh(self, sig: str) -> bool:
         """A persisted model only counts as fresh when it was trained on
         the same results as the data just fetched — mtime alone can't
         tell a model another process retrained on older data."""
         path = self._model_path()
+        # The sidecar answers without parsing the whole model. It names the
+        # exact file it describes, so one left behind by a crash or another
+        # writer is ignored and the model itself is read instead.
+        try:
+            with open(self._signature_path(), "r", encoding="utf-8") as f:
+                sidecar = json.load(f)
+            st = path.stat()
+            if (sidecar["mtime_ns"], sidecar["size"]) == (st.st_mtime_ns, st.st_size):
+                return sidecar["signature"] == sig
+        except Exception:
+            pass
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -1007,8 +1096,12 @@ class LeagueService:
             data = engine.to_dict()
             if sig is not None:
                 data["results_signature"] = sig
-            with open(self._model_path(), "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+            st = atomic_write_json(self._model_path(), data, indent=2)
+            if sig is not None:
+                atomic_write_json(
+                    self._signature_path(),
+                    {"signature": sig, "mtime_ns": st.st_mtime_ns, "size": st.st_size},
+                )
         except Exception as exc:
             logger.warning(f"Could not save model: {exc}")
 
@@ -1179,7 +1272,8 @@ class LeagueService:
         """Implied pre-match odds for the scheduled fixture between these
         two teams (same venue orientation), when the league is covered by
         the odds feed. The fixture's own row provides the match date —
-        user-picked pairings with no real fixture get no market."""
+        user-picked pairings with no real fixture get no market. Searches
+        the odds loaded by the last refresh; never fetches."""
         if self._current_code not in odds.LEAGUE_DIV:
             return None
         fixture = min(
@@ -1201,6 +1295,7 @@ class LeagueService:
                 fixture.get("home_team"),
                 fixture.get("away_team"),
                 fixture.get("date"),
+                rows=getattr(self, "_odds_rows", None) or [],
             )
         except Exception as exc:
             logger.debug(f"Market odds lookup failed: {exc}")
@@ -1228,7 +1323,7 @@ class LeagueService:
         limit = now + timedelta(days=horizon_days)
         pairs = []
         for m in matches:
-            if m.get("status") != "scheduled" or not m.get("match_id"):
+            if m.get("status") != "scheduled":
                 continue
             kickoff = prediction_log.kickoff_sast(m.get("date"))
             if not kickoff or not (now < kickoff <= limit):
@@ -1236,7 +1331,10 @@ class LeagueService:
             try:
                 pairs.append((m, self.predict(m["home_team"], m["away_team"])))
             except Exception as exc:
-                logger.warning(f"Tracking prediction failed for {m.get('match_id')}: {exc}")
+                logger.warning(
+                    f"Tracking prediction failed for {m.get('home_team')} v "
+                    f"{m.get('away_team')}: {exc}"
+                )
         prediction_log.record(self._current_code, pairs)
         try:
             self._calibration_T = prediction_log.temperature(self._current_code)

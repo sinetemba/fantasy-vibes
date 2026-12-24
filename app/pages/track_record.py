@@ -1,7 +1,7 @@
 """Track record page: the model's live accuracy and a browsable history of
 every prediction logged before kickoff — settled, pending and upcoming."""
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pandas as pd
 import streamlit as st
@@ -14,6 +14,7 @@ from app.ui import (
     league_name,
 )
 from src.data import LeagueService, odds, prediction_log
+from src.data.utils import kickoff_sast
 
 WINDOWS = {"Last 30 days": 30, "Last 90 days": 90, "Last 365 days": 365}
 _PICK_LABELS = {"home_win": "Home", "draw": "Draw", "away_win": "Away"}
@@ -205,6 +206,13 @@ def _render_market_benchmark(days: int) -> None:
         )
 
 
+def _kickoff_text(raw: Optional[str]) -> str:
+    """"YYYY-MM-DD HH:MM" in SAST, or just the day for date-only entries."""
+    kickoff = kickoff_sast(raw)
+    text = kickoff.isoformat() if kickoff and "T" in raw else (raw or "")
+    return text[:16].replace("T", " ")
+
+
 def history_rows(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Table rows for the history view, one per logged prediction."""
     rows = []
@@ -222,7 +230,7 @@ def history_rows(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         over = e.get("p_over25")
         btts = e.get("p_btts")
         rows.append({
-            "Kickoff": (e.get("date") or "")[:16].replace("T", " "),
+            "Kickoff": _kickoff_text(e.get("date")),
             "League": league_name(e.get("league")),
             "Match": f"{e.get('home_team')} vs {e.get('away_team')}",
             "Home / Draw / Away": " / ".join(_pct(probs[k]) for k in _PICK_LABELS),
